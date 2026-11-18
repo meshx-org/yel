@@ -4230,6 +4230,9 @@ module checker {
         match expression.kind {
             call(called) => is-async-func(checking, called.name) || is-async-func(checking, func-key(checking, called.name)) || async-builtin(checking, called.name),
             method(method-call) => {
+                // Resource.f(a), module.Resource.f(a): the resource's static func
+                let tk = type-ref(checking, method-call.target);
+                if tk != "" && checking.symbols.resources.has(intern(tk)) { return is-async-func(checking, tk + "." + method-call.name); }
                 // module.f(a): the module's func, and only it; h.f(a) on a resource's handle: its method
                 match method-call.target.kind {
                     name(name) => {

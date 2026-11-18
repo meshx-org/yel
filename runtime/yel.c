@@ -2046,6 +2046,8 @@ void y_async_host_forget(uint32_t waitable) {
 	for (int64_t i = 0; i < y_nhostwaits; i++) {
 		if (y_hostwaits[i].waitable == waitable) {
 			y_hostwaits[i] = y_hostwaits[--y_nhostwaits];
+			// (out of its root's set too: the end lives on, and a set is dropped only empty)
+			y_cm_join(waitable, 0);
 			return;
 		}
 	}

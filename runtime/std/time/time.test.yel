@@ -51,6 +51,25 @@ module time-tests {
         expect.equal(time.to-iso(time.from-date-time(overflow)), "2026-01-01T00:00:00.000Z");
     }
 
+    @(test) reads-and-writes-iso-durations: func() {
+        expect.equal(expect.ok(time.parse-duration("PT1H30M")), time.minutes(90));
+        expect.equal(expect.ok(time.parse-duration("P1D")), time.days(1));
+        expect.equal(expect.ok(time.parse-duration("P1W")), time.days(7));
+        expect.equal(expect.ok(time.parse-duration("-PT15M")), time.minutes(-15));
+        expect.equal(expect.ok(time.parse-duration("P1DT2H")), time.hours(26));
+        expect.equal(expect.ok(time.parse-duration("PT0.5S")), time.milliseconds(500));
+        expect.err(time.parse-duration("P1M"));
+        expect.err(time.parse-duration("PT"));
+        expect.err(time.parse-duration("1H"));
+        expect.err(time.parse-duration("P1.5D"));
+        expect.equal(time.format-duration(time.minutes(90)), "PT1H30M");
+        expect.equal(time.format-duration(time.days(1)), "P1D");
+        expect.equal(time.format-duration(time.hours(26)), "P1DT2H");
+        expect.equal(time.format-duration(time.minutes(-15)), "-PT15M");
+        expect.equal(time.format-duration(time.milliseconds(500)), "PT0.5S");
+        expect.equal(time.format-duration(time.seconds(0)), "PT0S");
+    }
+
     @(test) refuses-what-is-no-time: func() {
         expect.err(time.parse("2026-02-30"));
         expect.err(time.parse("2026-10-5"));

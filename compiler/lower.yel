@@ -2238,6 +2238,13 @@ module lower {
         let made = { name: string, params: list<string>, param-types: list<Type>, result: Type, body: list<Stmt> ->
             out.push(Decl.func-decl(build.func(lowering.scope, named-at, name, params, param-types, result, body)));
         };
+        // (what the host calls on a mounted view: async, each returning once its body is done, so a
+        // task it starts runs on after it has returned)
+        let answered = { name: string, params: list<string>, param-types: list<Type>, result: Type, body: list<Stmt> ->
+            let function = build.func(lowering.scope, named-at, name, params, param-types, result, body);
+            function.is-async = true;
+            out.push(Decl.func-decl(function));
+        };
         made("new", [], [], owner-type, making);
         // as it is first built: the state whose value reads the view's fields made again (its props
         // set by now), and each @(once) let made, in order, nothing of it tracked
@@ -2361,20 +2368,20 @@ module lower {
             mounting.push(build.set-field(self(), field.name, build.name(field.name)));
         }
         mounting.push(build.run(build.module-call("dom", "append-child", [build.name("root"), build.call("view-build", [self(),]),])));
-        made("mount", mount-names, mount-types, Type.unit-type, mounting);
+        answered("mount", mount-names, mount-types, Type.unit-type, mounting);
         // (the tree goes at once)
         made("unmount", ["self",], [owner-type,], Type.unit-type, [
             build.run(build.call("view-release", [self(),])),
             build.run(build.module-call("dom", "remove", [build.field(self(), "view-tree"),])),
         ]);
-        made("dispatch", ["self", "handler-id", "payload",], [owner-type, Type.num("u32"), Type.named(intern("event-payload")),], Type.unit-type, [
+        answered("dispatch", ["self", "handler-id", "payload",], [owner-type, Type.num("u32"), Type.named(intern("event-payload")),], Type.unit-type, [
             build.run(build.module-call("view-events", "dispatch", [build.name("handler-id"), build.name("payload"),])),
         ]);
         for field in stored {
             // (a callback's, a func: no WIT value, a prop for views only)
             if field.private || is-callback(field.ty) { continue; }
             made("get-{field.name}", ["self",], [owner-type,], field.ty, [build.value(build.field(self(), field.name)),]);
-            made("set-{field.name}", ["self", "value",], [owner-type, field.ty,], Type.unit-type, [
+            answered("set-{field.name}", ["self", "value",], [owner-type, field.ty,], Type.unit-type, [
                 build.set-field(self(), field.name, build.name("value")),
                 build.run(build.module-call("reactive", "flush", [])),
             ]);

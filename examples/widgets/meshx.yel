@@ -20,6 +20,7 @@ module meshx {
         on.blur: func(click-event);
         on.change: func(string);
         on.click: func(click-event);
+        on.dblclick: func(click-event);
         on.dragend: func(click-event);
         on.dragenter: func(drop-event);
         on.dragleave: func(drop-event);
@@ -65,6 +66,7 @@ module meshx {
         aria-label: string;
         aria-pressed: bool;
         disabled: bool;
+        shape: "capsule" | "default";
         size: "default" | "icon" | "icon-lg" | "icon-md" | "icon-sm" | "icon-xs" | "lg" | "md" | "sm" | "xs";
         variant: "accent" | "amber" | "black" | "blue" | "cyan" | "danger" | "default" | "destructive" | "emerald" | "fuchsia" | "ghost" | "gray" | "indigo" | "lime" | "link" | "neutral" | "orange" | "outline" | "pink" | "purple" | "red" | "rose" | "secondary" | "sky" | "slate" | "stone" | "success" | "teal" | "violet" | "white" | "yellow" | "zinc";
     }
@@ -92,9 +94,12 @@ module meshx {
     }
 
     @(container) widget NavLink: Element {
+        avatar: string;
         badge: string;
         disabled: bool;
         icon: string;
+        person: string;
+        presence: "away" | "busy" | "focus" | "offline" | "online";
         to: string;
     }
 
@@ -162,6 +167,7 @@ module meshx {
     }
 
     @(container(Item)) widget Tree: Element {
+        collapsed: bool;
         dividers: bool;
         emptyLabel: string;
         handle: string;
@@ -186,6 +192,8 @@ module meshx {
         rowHeight: "default" | "large";
         sortColumn: string;
         sortDirection: "asc" | "desc";
+        value: string;
+        on.action: func(string);
         on.sort: func(event-payload);
     }
 
@@ -238,6 +246,7 @@ module meshx {
         on.blur: func(click-event);
         on.change: func(string);
         on.click: func(click-event);
+        on.dblclick: func(click-event);
         on.dismiss: func();
         on.dragend: func(click-event);
         on.dragenter: func(drop-event);
@@ -282,6 +291,7 @@ module meshx {
         axis: "horizontal" | "vertical";
         edge: "blur" | "fade";
         fade: f64;
+        reverse: bool;
     }
 
     @(container) widget Menu: Element {
@@ -289,6 +299,7 @@ module meshx {
         heading: string;
         items: string; // JSON
         label: string;
+        shape: "capsule" | "default";
         size: "default" | "icon" | "icon-sm" | "lg" | "sm";
         variant: "default" | "destructive" | "ghost" | "link" | "outline" | "secondary";
     }
@@ -305,13 +316,14 @@ module meshx {
     widget RadioGroup: Element {
         disabled: bool;
         items: string; // JSON
+        label: string;
         orientation: "horizontal" | "vertical";
         value: string;
     }
 
     widget Checkbox: Element {
         checked: bool;
-        color: "accent" | "blue";
+        color: "accent" | "amber" | "blue" | "cyan" | "emerald" | "fuchsia" | "green" | "indigo" | "lime" | "orange" | "pink" | "purple" | "red" | "rose" | "sky" | "teal" | "violet" | "yellow" | "zinc";
         disabled: bool;
         label: string;
     }
@@ -325,14 +337,19 @@ module meshx {
     widget Avatar: Element {
         avatar: string;
         label: string;
+        presence: "away" | "busy" | "focus" | "offline" | "online";
         ring: string;
         size: "lg" | "md" | "sm" | "xs";
+        status: "approved" | "declined" | "locked" | "tentative" | "warning";
         variant: "circle" | "square";
     }
 
     widget AvatarStack: Element {
         items: string; // JSON
+        label: string;
         max: f64;
+        size: "sm" | "xs";
+        title: string;
         variant: "cascade" | "stack";
     }
 
@@ -581,5 +598,89 @@ module meshx {
         handle: string;
         label: string;
         wrap: bool;
+    }
+
+    @(container) widget Upload: Element {
+        accept: string;
+        directory: bool;
+        drop: bool;
+        multiple: bool;
+        pick: bool;
+        url: string;
+        on.failed: func(string);
+        on.progress: func(string);
+        on.upload: func(string);
+    }
+
+    @(container) widget Download: Element {
+        name: string;
+        url: string;
+        on.failed: func(string);
+    }
+
+    widget EventSource: Element {
+        url: string;
+        on.message: func(string);
+    }
+
+    widget EndpointImage: Element {
+        alt: string;
+        fit: "contain" | "cover";
+        height: f64;
+        url: string;
+        width: f64;
+    }
+
+    widget RichText: Element {
+        content: string;
+        headingLevel: f64;
+        highlight: string;
+        size: "compact" | "default";
+        on.mention: func(string);
+    }
+
+    @(container) widget Composer: Element {
+        disabled: bool;
+        emoji: bool;
+        label: string;
+        maxRows: f64;
+        people: string; // JSON
+        placeholder: string;
+        submitLabel: string;
+        value: string;
+        on.cancel: func();
+        on.submit: func(string);
+    }
+
+    @(container) widget EmojiPicker: Element {
+        align: "center" | "end" | "start";
+        appearance: "fluent" | "native";
+        disabled: bool;
+        label: string;
+        shape: "capsule" | "default";
+        size: "icon-md" | "icon-sm" | "icon-xs" | "sm";
+        skinTones: bool;
+        variant: "default" | "ghost" | "outline" | "secondary";
+        on.pick: func(string);
+    }
+
+    widget Emoji: Element {
+        appearance: "fluent" | "native";
+        emoji: string;
+        size: f64;
+    }
+
+    widget Quote: Element {
+        dismissLabel: string;
+        lines: s32;
+        text: string;
+        title: string;
+        tone: "accent" | "muted";
+        on.dismiss: func();
+    }
+
+    @(container) widget ScrollAnchor: Element {
+        align: "center" | "end" | "start";
+        reveal: string;
     }
 }

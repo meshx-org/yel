@@ -1032,13 +1032,12 @@ module gen {
             option-type(optional) => {
                 let result = made();
                 out.push(pure-call("y_abi_tag", [convert(Type.num("u32"), abi-field(src(), ["tag",], Type.num("u8"))), int-const(2, Type.num("u32")),], s32));
+                // (`has` on both paths: a local in memory is not zeroed, so none must be written too)
+                out.push(store(load(local(result, given), ["has",], false, bool, true), bin("!=", bool, abi-field(src(), ["tag",], Type.num("u8")), int-const(0, Type.num("u8")))));
                 if has-member(optional) {
-                    out.push(if-stmt(bin("!=", bool, abi-field(src(), ["tag",], Type.num("u8")), int-const(0, Type.num("u8"))), [
-                        store(load(local(result, given), ["has",], false, bool, true), bool-const(true)),
+                    out.push(if-stmt(load(local(result, given), ["has",], false, bool, false), [
                         store(load(local(result, given), ["value",], false, optional, true), member(optional, ["value",], base)),
                     ], []));
-                } else {
-                    out.push(store(load(local(result, given), ["has",], false, bool, true), bin("!=", bool, abi-field(src(), ["tag",], Type.num("u8")), int-const(0, Type.num("u8")))));
                 }
                 out.push(return-stmt(local(result, given)));
             }

@@ -54,6 +54,10 @@ from "std:filesystem" include types, preopens;
 from "std:process" include process;
 
 module build {
+    // the file operations in flight, and the tasks waiting for one of them to end (file-slot)
+    let files-busy: s64 = 0;
+    let files-waiting: list<future<()>>;
+
     // the build being declared, and run
     resource builder {
         // the project's directory, where .yel-cache is, and where installs go (yel-out: --prefix)
@@ -784,7 +788,8 @@ module build {
             if !wait ran(b, "wasm-opt", optimizing) { return false; }
             // (its own WIT, which the linker embeds only where it makes the component itself)
             let embedded = "{dir}/{a.name}.embedded.wasm";
-            if !wait ran(b, "wasm-tools", ["component", "embed", "{dir}/{a.name}-wit", optimized, "-o", embedded,]) { return false; }
+            // (std:time reads the time zone: wasi:clocks' timezone, still @unstable in WASI)
+            if !wait ran(b, "wasm-tools", ["component", "embed", "--features", "clocks-timezone", "{dir}/{a.name}-wit", optimized, "-o", embedded,]) { return false; }
             wait ran(b, "wasm-tools", ["component", "new", embedded, "-o", made,])
         } else {
             let flags = a.flags.slice(0, a.flags.len());
@@ -1086,7 +1091,34 @@ module build {
         dirs[0].0
     }
 
+    // at most this many file operations at once (each holds a descriptor or two while it waits:
+    // thousands of steps hashing their inputs at once would run out of them)
+    @(private) file-slot: async func() {
+        loop {
+            if files-busy < 64 { break; }
+            files-waiting.push(async.current-task());
+            wait async.park();
+        }
+        files-busy += 1;
+    }
+
+    @(private) file-slot-free: func() {
+        files-busy -= 1;
+        if files-waiting.len() > 0 {
+            let next = files-waiting[0];
+            files-waiting = files-waiting.slice(1, files-waiting.len());
+            async.wake-task(next);
+        }
+    }
+
     @(private) exists: async func(at: string) -> bool {
+        wait file-slot();
+        let done = wait exists-now(at);
+        file-slot-free();
+        done
+    }
+
+    @(private) exists-now: async func(at: string) -> bool {
         let root = working-dir();
         let found = wait root.stat-at(types.path-flags.symlink-follow, at);
         root.drop();
@@ -1097,6 +1129,13 @@ module build {
     }
 
     @(private) is-dir: async func(at: string) -> bool {
+        wait file-slot();
+        let done = wait is-dir-now(at);
+        file-slot-free();
+        done
+    }
+
+    @(private) is-dir-now: async func(at: string) -> bool {
         let root = working-dir();
         let found = wait root.stat-at(types.path-flags.symlink-follow, at);
         root.drop();
@@ -1108,6 +1147,13 @@ module build {
 
     // a file's bytes (none: it cannot be read)
     @(private) read: async func(at: string) -> option<string> {
+        wait file-slot();
+        let done = wait read-now(at);
+        file-slot-free();
+        done
+    }
+
+    @(private) read-now: async func(at: string) -> option<string> {
         let root = working-dir();
         let opened = wait root.open-at(types.path-flags.symlink-follow, at, types.open-flags.create & types.open-flags.directory, types.descriptor-flags.read);
         root.drop();
@@ -1133,6 +1179,12 @@ module build {
 
     // a file written (made, or emptied first)
     @(private) write: async func(at: string, content: string) {
+        wait file-slot();
+        wait write-now(at, content);
+        file-slot-free();
+    }
+
+    @(private) write-now: async func(at: string, content: string) {
         let root = working-dir();
         let opened = wait root.open-at(types.path-flags.symlink-follow, at, types.open-flags.create | types.open-flags.truncate, types.descriptor-flags.write);
         root.drop();
@@ -1151,6 +1203,13 @@ module build {
 
     // a directory's entries (none: it cannot be read), sorted
     @(private) listed: async func(dir: string) -> list<string> {
+        wait file-slot();
+        let done = wait listed-now(dir);
+        file-slot-free();
+        done
+    }
+
+    @(private) listed-now: async func(dir: string) -> list<string> {
         let names: list<string> = [];
         let root = working-dir();
         let opened = wait root.open-at(types.path-flags.symlink-follow, dir, types.open-flags.directory, types.descriptor-flags.read);
@@ -1175,6 +1234,12 @@ module build {
 
     // a directory made, with its parents
     @(private) make-dirs: async func(dir: string) {
+        wait file-slot();
+        wait make-dirs-now(dir);
+        file-slot-free();
+    }
+
+    @(private) make-dirs-now: async func(dir: string) {
         let root = working-dir();
         let parts = dir.split("/");
         let at = "";

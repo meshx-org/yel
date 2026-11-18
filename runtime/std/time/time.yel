@@ -1,15 +1,16 @@
 // Time: an instant (seconds and nanoseconds since 1970-01-01T00:00:00Z, as wasi:clocks' system clock
 // and Unix time count them: no leap seconds), a duration, and the calendar (proleptic Gregorian):
 // an instant's date and time at an offset from UTC, and back. Written and read as ISO 8601 / RFC
-// 3339 (2026-10-05T12:34:56.789Z; an offset as +02:00). Time zones
-// beyond a fixed offset are not here: WASI's timezone interface is not in hosts yet.
+// 3339 (2026-10-05T12:34:56.789Z; an offset as +02:00); a duration as ISO 8601 (PT1H30M). Where
+// the system is, a time zone's offset at an instant (wasi:clocks' timezone, where the host has one:
+// none, UTC); a zone's rules for any other place are not here.
 //
 // One of std's packages: from "std:time" include time; then time.now(), time.parse(text),
-// time.to-iso(instant), time.to-date-time(instant, offset).
+// time.to-iso(instant), time.to-date-time(instant, offset), time.local-offset(instant).
 
 package std:time@0.1.0;
 
-from "std:clocks" include system-clock, monotonic-clock;
+from "std:clocks" include system-clock, monotonic-clock, timezone;
 
 module time {
     // a point in time: seconds since 1970-01-01T00:00:00Z, and nanoseconds past them (0 to
@@ -33,6 +34,23 @@ module time {
 
     // nanoseconds on a clock that only goes on (for how long something took: one less another)
     monotonic: func() -> u64 { monotonic-clock.now() }
+
+    // ---- where the system is
+
+    // the system's time zone's offset from UTC at an instant, in minutes (+120: two hours
+    // ahead), daylight saving included; 0 where the host has no time zone
+    local-offset: func(at: instant) -> s64 {
+        match timezone.utc-offset({ seconds: at.seconds, nanoseconds: at.nanoseconds as u32, }) {
+            some(nanos) => nanos / 60000000000,
+            none => 0,
+        }
+    }
+
+    // the system's time zone, its IANA name (Europe/Budapest); none where the host has none
+    zone-name: func() -> option<string> { timezone.iana-id() }
+
+    // an instant's date and time where the system is (its offset, local-offset's)
+    to-local: func(at: instant) -> date-time { to-date-time(at, local-offset(at)) }
 
     // ---- instants and durations
 
@@ -139,6 +157,77 @@ module time {
 
     // as parse, its date and time as written (at its offset)
     parse-date-time: func(text: string) -> result<date-time, string> { read-date-time(text) }
+
+    // a duration as ISO 8601 writes it, in weeks, days and a time (RFC 8984's Duration, which
+    // has no years or months, as they have no fixed length): P1W, P1D, PT1H30M, PT0.5S, a sign
+    // first for a negative one (-PT15M); a day is 24 hours
+    parse-duration: func(text: string) -> result<duration, string> {
+        let r: reader = { text: text, at: 0, };
+        let sign = if take(r, 45) { -1 } else { let _ = take(r, 43); 1 };
+        if !take(r, 80) { return err("a duration starts with P, at {r.at}"); }
+        let nanos = 0;
+        let timed = false;
+        let any = false;
+        loop {
+            if r.at >= text.len() { break; }
+            if take(r, 84) {
+                if timed { return err("a second T at {r.at - 1}"); }
+                timed = true;
+                continue;
+            }
+            let start = r.at;
+            let whole = 0;
+            loop {
+                if r.at >= text.len() || !is-digit(text.byte-at(r.at)) { break; }
+                whole = whole * 10 + text.byte-at(r.at) - 48;
+                r.at += 1;
+            }
+            if r.at == start { return err("expected a number at {r.at}"); }
+            // (only seconds take a fraction)
+            let fraction = 0;
+            if take(r, 46) || take(r, 44) {
+                let count = 0;
+                loop {
+                    if r.at >= text.len() || !is-digit(text.byte-at(r.at)) { break; }
+                    if count < 9 { fraction = fraction * 10 + text.byte-at(r.at) - 48; count += 1; }
+                    r.at += 1;
+                }
+                for index in count..9 { fraction *= 10; }
+                if r.at >= text.len() || text.byte-at(r.at) != 83 { return err("only seconds have a fraction, at {start}"); }
+            }
+            if r.at >= text.len() { return err("a number without its unit at {start}"); }
+            let unit = text.byte-at(r.at);
+            r.at += 1;
+            let size = if !timed && unit == 87 { 604800 } else if !timed && unit == 68 { 86400 } else if timed && unit == 72 { 3600 } else if timed && unit == 77 { 60 } else if timed && unit == 83 { 1 } else {
+                return err("no unit {text.slice(r.at - 1, r.at)} there, at {r.at - 1}");
+            };
+            nanos = nanos + whole * size * 1000000000 + fraction;
+            any = true;
+        }
+        if !any { return err("a duration has a length"); }
+        ok({ nanoseconds: sign * nanos, })
+    }
+
+    // a duration as ISO 8601 writes it: days and a time, its zero units left out (P1D, PT1H30M,
+    // P1DT2H, PT0.5S, PT0S; a negative one with a sign first)
+    format-duration: func(length: duration) -> string {
+        let n = length.nanoseconds;
+        let sign = if n < 0 { "-" } else { "" };
+        let left = if n < 0 { 0 - n } else { n };
+        let days = left / 86400000000000;
+        let hours = left / 3600000000000 % 24;
+        let minutes = left / 60000000000 % 60;
+        let rest = left % 60000000000;
+        let of-day = "";
+        if hours > 0 { of-day = of-day + "{hours}H"; }
+        if minutes > 0 { of-day = of-day + "{minutes}M"; }
+        if rest > 0 { of-day = of-day + "{decimal(rest, 1000000000)}S"; }
+        if days == 0 && of-day == "" { return "PT0S"; }
+        let out = sign + "P";
+        if days > 0 { out = out + "{days}D"; }
+        if of-day != "" { out = out + "T" + of-day; }
+        out
+    }
 
     // ---- shown
 

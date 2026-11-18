@@ -100,6 +100,7 @@ Windows is not supported yet. Every install needs a C compiler (`cc`, or `CC`), 
 ## Usage
 
 ```sh
+yelc help                    # the commands (yelc help <command>: one's options)
 yelc run hello.yel [args]    # run a program, interpreted: no C made, no C compiler needed
 yelc hello.yel hello.c       # a program (a file, or a package's directory) to C
 yelc build                   # the project's build.yel: its steps (yelc build --help)
