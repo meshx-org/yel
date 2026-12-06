@@ -1,0 +1,22 @@
+package test:facts@0.2.0;
+
+/// Types and no funcs: nothing a program calls says which version it is.
+interface facts {
+    enum door { drop, paste }
+    flags operations { copy, move }
+
+    variant value {
+        text(string),
+        handle(string),
+    }
+
+    record item {
+        name: option<string>,
+        values: list<value>,
+    }
+
+    variant event {
+        quiet,
+        receive(tuple<door, list<item>>),
+    }
+}

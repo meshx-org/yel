@@ -425,6 +425,12 @@ components: func(t: Tests, sdk: string, stress: string, c3: build.generated) {
     let calling = shell(t, "component (exports)", "while read -r call; do perl -e 'alarm 120; exec @ARGV' wasmtime run -W component-model-async=y -S p3=y --invoke \"$call\" \"$0\"; done < tests/components/component.calls", [exporting.0,]);
     calling.expect-output("tests/components/component.calls.out");
     steps.push(calling);
+    // exports whose types are from a WIT interface of types only, its package at a version: their
+    // world uses them at that version (else clang cannot link it)
+    let typed = component(t, clang, runtime, "types-api", "tests/components/types-api", ["tests/components/types-wit",], true);
+    let typing = shell(t, "component (a WIT interface of types only)", "while read -r call; do perl -e 'alarm 120; exec @ARGV' wasmtime run -W component-model-async=y -S p3=y --invoke \"$call\" \"$0\"; done < tests/components/types-api.calls", [typed.0,]);
+    typing.expect-output("tests/components/types-api.calls.out");
+    steps.push(typing);
     steps.push(shell(t, "component (a private func not exported)", "! grep -rq tally-step \"$0\"", [exporting.1,]));
 
     // tests/host as a component (the network and name lookups granted; after the native run: they

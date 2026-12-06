@@ -6,36 +6,30 @@
 
 package yel:widgets@0.1.0;
 
-from "yel:ui" include dom;
+from "yel:ui" include content, dom, events, transfers;
 
 // the host's widgets: its layout primitives and its components (yel-core's tags, yel-solid's props)
 module meshx {
     // what most of them take: a base, drawn by none
     @(base) widget Element {
-        drag-label: string;
-        drag-payload: string;
-        drag-type: string;
-        drag-uri: string;
-        draggable: bool;
-        on.blur: func(click-event);
+        accepts: content.accepts;
+        offers: content.offer;
+        on.blur: func(events.click-event);
         on.change: func(string);
-        on.click: func(click-event);
-        on.dblclick: func(click-event);
-        on.dragend: func(click-event);
-        on.dragenter: func(drop-event);
-        on.dragleave: func(drop-event);
-        on.dragstart: func(click-event);
-        on.drop: func(drop-event);
-        on.focus: func(click-event);
-        on.input: func(input-change);
-        on.keydown: func(key-event);
-        on.keyup: func(key-event);
-        on.mousedown: func(click-event);
-        on.mouseout: func(click-event);
-        on.mouseover: func(click-event);
-        on.mouseup: func(click-event);
-        on.paste: func(clipboard-data);
-        on.select: func(selection);
+        on.click: func(events.click-event);
+        on.dblclick: func(events.click-event);
+        on.focus: func(events.click-event);
+        on.input: func(events.input-change);
+        on.keydown: func(events.key-event);
+        on.keyup: func(events.key-event);
+        on.mousedown: func(events.click-event);
+        on.mouseout: func(events.click-event);
+        on.mouseover: func(events.click-event);
+        on.mouseup: func(events.click-event);
+        on.offered: func(option<content.operation>);
+        on.receive: func(content.receive-event);
+        on.select: func(events.selection);
+        on.transfer: func(transfers.status);
     }
 
     @(container) widget VStack: Element {}
@@ -66,13 +60,16 @@ module meshx {
         aria-label: string;
         aria-pressed: bool;
         disabled: bool;
+        intent: "cancel" | "confirm" | "destructive";
         shape: "capsule" | "default";
         size: "default" | "icon" | "icon-lg" | "icon-md" | "icon-sm" | "icon-xs" | "lg" | "md" | "sm" | "xs";
         variant: "accent" | "amber" | "black" | "blue" | "cyan" | "danger" | "default" | "destructive" | "emerald" | "fuchsia" | "ghost" | "gray" | "indigo" | "lime" | "link" | "neutral" | "orange" | "outline" | "pink" | "purple" | "red" | "rose" | "secondary" | "sky" | "slate" | "stone" | "success" | "teal" | "violet" | "white" | "yellow" | "zinc";
     }
 
     @(container) widget Card: Element {
+        density: "compact" | "default";
         icon: string;
+        media: string;
         selected: bool;
         title: string;
     }
@@ -84,6 +81,7 @@ module meshx {
         readonly: bool;
         type: "checkbox" | "email" | "number" | "password" | "search" | "tel" | "text" | "url";
         value: string;
+        variant: "default" | "title";
     }
 
     @(container) widget NavSection: Element {
@@ -164,6 +162,11 @@ module meshx {
         handle: string;
         isEmphasized: bool;
         label: string;
+        selectedKeys: string; // JSON
+        selectionBehavior: "replace" | "toggle";
+        selectionMode: "multiple" | "none" | "single";
+        on.action: func(string);
+        on.selectionchange: func(string); // JSON
     }
 
     @(container(Item)) widget Tree: Element {
@@ -174,6 +177,11 @@ module meshx {
         isEmphasized: bool;
         label: string;
         layers: bool;
+        selectedKeys: string; // JSON
+        selectionBehavior: "replace" | "toggle";
+        selectionMode: "multiple" | "none" | "single";
+        on.action: func(string);
+        on.selectionchange: func(string); // JSON
     }
 
     @(container) widget Item: Element {
@@ -190,11 +198,14 @@ module meshx {
         label: string;
         loading: bool;
         rowHeight: "default" | "large";
+        selectedKeys: string; // JSON
+        selectionBehavior: "replace" | "toggle";
+        selectionMode: "multiple" | "none" | "single";
         sortColumn: string;
         sortDirection: "asc" | "desc";
-        value: string;
         on.action: func(string);
-        on.sort: func(event-payload);
+        on.selectionchange: func(string); // JSON
+        on.sort: func(events.event-payload);
     }
 
     @(container) widget Column: Element {
@@ -227,46 +238,40 @@ module meshx {
         rowNumbers: bool;
         on.cellclear: func();
         on.celledit: func(string);
-        on.cellfill: func(grid-range);
-        on.cellselect: func(grid-cell);
-        on.rangeselect: func(grid-range);
+        on.cellfill: func(events.grid-range);
+        on.cellselect: func(events.grid-cell);
+        on.rangeselect: func(events.grid-range);
     }
 
     @(container) widget DataGridOverlay {
-        drag-label: string;
-        drag-payload: string;
-        drag-type: string;
-        drag-uri: string;
-        draggable: bool;
+        accepts: content.accepts;
         kind: string;
         label: string;
         menu: string; // JSON
+        offers: content.offer;
         placement: string;
         selected: bool;
-        on.blur: func(click-event);
+        on.blur: func(events.click-event);
         on.change: func(string);
-        on.click: func(click-event);
-        on.dblclick: func(click-event);
+        on.click: func(events.click-event);
+        on.dblclick: func(events.click-event);
         on.dismiss: func();
-        on.dragend: func(click-event);
-        on.dragenter: func(drop-event);
-        on.dragleave: func(drop-event);
-        on.dragstart: func(click-event);
-        on.drop: func(drop-event);
-        on.focus: func(click-event);
-        on.input: func(input-change);
-        on.keydown: func(key-event);
-        on.keyup: func(key-event);
+        on.focus: func(events.click-event);
+        on.input: func(events.input-change);
+        on.keydown: func(events.key-event);
+        on.keyup: func(events.key-event);
         on.menu: func(string);
-        on.mousedown: func(click-event);
-        on.mouseout: func(click-event);
-        on.mouseover: func(click-event);
-        on.mouseup: func(click-event);
+        on.mousedown: func(events.click-event);
+        on.mouseout: func(events.click-event);
+        on.mouseover: func(events.click-event);
+        on.mouseup: func(events.click-event);
+        on.offered: func(option<content.operation>);
         on.open: func();
-        on.paste: func(clipboard-data);
         on.place: func(string);
+        on.receive: func(content.receive-event);
         on.remove: func();
         on.select: func();
+        on.transfer: func(transfers.status);
     }
 
     @(container) widget Sortable: Element {
@@ -274,7 +279,7 @@ module meshx {
         group: string;
         handle: string;
         orientation: "horizontal" | "vertical";
-        on.reorder: func(event-payload);
+        on.reorder: func(events.event-payload);
     }
 
     @(container) widget SortableItem: Element {
@@ -284,7 +289,7 @@ module meshx {
     @(container) widget DropZone: Element {
         group: string;
         id: string;
-        on.accept: func(event-payload);
+        on.accept: func(events.event-payload);
     }
 
     @(container) widget ScrollLane: Element {
@@ -302,6 +307,16 @@ module meshx {
         shape: "capsule" | "default";
         size: "default" | "icon" | "icon-sm" | "lg" | "sm";
         variant: "default" | "destructive" | "ghost" | "link" | "outline" | "secondary";
+        on.action: func(string);
+    }
+
+    @(container) widget ActionMenu: Element {
+        disabled: bool;
+        items: string; // JSON
+        label: string;
+        size: "default" | "lg" | "sm";
+        variant: "accent" | "default" | "ghost" | "outline" | "secondary";
+        on.action: func(string);
     }
 
     widget Select: Element {
@@ -404,6 +419,20 @@ module meshx {
 
     @(container) widget Dialog: Element {
         description: string;
+        discard-label: string;
+        open: bool;
+        save-label: string;
+        size: "default" | "large";
+        title: string;
+        unsaved: bool;
+        unsaved-title: string;
+        on.close: func();
+        on.discard: func();
+        on.save: func();
+    }
+
+    @(container) widget ConfirmationDialog: Element {
+        message: string;
         open: bool;
         title: string;
         on.close: func();
@@ -561,6 +590,7 @@ module meshx {
         label: string;
         orientation: "horizontal" | "vertical";
         required: bool;
+        variant: "default" | "row";
     }
 
     widget Textarea: Element {
@@ -600,24 +630,6 @@ module meshx {
         wrap: bool;
     }
 
-    @(container) widget Upload: Element {
-        accept: string;
-        directory: bool;
-        drop: bool;
-        multiple: bool;
-        pick: bool;
-        url: string;
-        on.failed: func(string);
-        on.progress: func(string);
-        on.upload: func(string);
-    }
-
-    @(container) widget Download: Element {
-        name: string;
-        url: string;
-        on.failed: func(string);
-    }
-
     widget EventSource: Element {
         url: string;
         on.message: func(string);
@@ -632,11 +644,19 @@ module meshx {
     }
 
     widget RichText: Element {
+        command: string;
         content: string;
+        editable: bool;
+        handle: string;
         headingLevel: f64;
         highlight: string;
+        label: string;
+        placeholder: string;
         size: "compact" | "default";
+        on.edit: func();
+        on.format: func(string);
         on.mention: func(string);
+        on.saved: func();
     }
 
     @(container) widget Composer: Element {
@@ -682,5 +702,35 @@ module meshx {
     @(container) widget ScrollAnchor: Element {
         align: "center" | "end" | "start";
         reveal: string;
+    }
+
+    widget RichTextEditor {
+        accepts: content.accepts;
+        command: string;
+        editable: bool;
+        handle: string;
+        label: string;
+        offers: content.offer;
+        people: string;
+        placeholder: string;
+        on.blur: func(events.click-event);
+        on.change: func();
+        on.click: func(events.click-event);
+        on.dblclick: func(events.click-event);
+        on.focus: func(events.click-event);
+        on.format: func(string);
+        on.input: func(events.input-change);
+        on.keydown: func(events.key-event);
+        on.keyup: func(events.key-event);
+        on.mousedown: func(events.click-event);
+        on.mouseout: func(events.click-event);
+        on.mouseover: func(events.click-event);
+        on.mouseup: func(events.click-event);
+        on.offered: func(option<content.operation>);
+        on.peers: func(string);
+        on.receive: func(content.receive-event);
+        on.saved: func();
+        on.select: func(events.selection);
+        on.transfer: func(transfers.status);
     }
 }

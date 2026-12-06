@@ -403,16 +403,33 @@ lets: items + date (shown made again; opened kept)
   (shown made for "an")
 lets: unmount
   remove 119
-tagged: mount (data-panel, data-row-id)
+parcel: mount
   create-element VStack -> 139
-  set-attribute 139 data-panel str("main")
+  set-attribute 139 offers offer({items: ["a"]})
+  set-attribute 139 accepts accepts({types: ["text/plain"]})
+  add-event-listener 139 receive 2
   create-element Text -> 140
-  set-attribute 140 data-row-id str("a")
-  create-text "a" -> 141
+  create-text "nothing" -> 141
   append-child 140 141
   append-child 139 140
   append-child 0 139
-tagged: selected b (data-row-id kept current)
-  set-attribute 140 data-row-id str("b")
-  set-text-content 141 "b"
+parcel: picked as it was (told nothing)
+parcel: picked a, b
+  set-attribute 139 offers offer({items: ["a", "b"]})
+parcel: received
+  set-text-content 141 "c and d"
+parcel: unmount
   remove 139
+tagged: mount (data-panel, data-row-id)
+  create-element VStack -> 142
+  set-attribute 142 data-panel str("main")
+  create-element Text -> 143
+  set-attribute 143 data-row-id str("a")
+  create-text "a" -> 144
+  append-child 143 144
+  append-child 142 143
+  append-child 0 142
+tagged: selected b (data-row-id kept current)
+  set-attribute 143 data-row-id str("b")
+  set-text-content 144 "b"
+  remove 142

@@ -34,7 +34,13 @@ module view-nodes {
     }
 
     // an attribute's or a style's value (the view's package makes the host's of it)
-    variant Value { text(string), flag(bool), whole(s32), real(f64), }
+    variant Value { text(string), flag(bool), whole(s32), real(f64), other(Other), }
+
+    // a value only the host has a type for (what's offered, a color): what sets it as an
+    // attribute, and itself shown, by which one is told from the next
+    resource Other { shown: string, set: func(u32, string), }
+
+    other: func(shown: string, set: func(u32, string)) -> Value { Value.other({ shown: shown, set: set, }) }
 
     // an attribute kept current on a node: read, set, and set again each time what it reads changes
     // to a value it was not
@@ -42,7 +48,20 @@ module view-nodes {
         let set = host.attribute;
         let last = read();
         set(node, name, last);
-        reactive.watch(read, last, { now -> set(node, name, now); });
+        let shown = other-shown(last);
+        reactive.watch(read, last, { now ->
+            // (made anew each time it is read: the same only as it shows)
+            let now-shown = other-shown(now);
+            if now-shown == none || now-shown != shown { set(node, name, now); }
+            shown = now-shown;
+        });
+    }
+
+    @(private) other-shown: func(v: Value) -> option<string> {
+        match v {
+            other(made) => some(made.shown),
+            _ => none,
+        }
     }
 
     // a text kept current: made of what read gives, and set again each time that changes

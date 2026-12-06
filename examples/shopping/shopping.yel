@@ -9,7 +9,7 @@
 
 package yel:shopping@0.1.0;
 
-from "yel:ui" include dom;
+from "yel:ui" include dom, events;
 from "yel:widgets" include html;
 
 // an item on the list: what it is, whether it is bought
@@ -37,8 +37,8 @@ module app-component {
                     value: draft
                     placeholder: "Milk, bread, …"
                     maxlength: 80
-                    on.input: { change: input-change -> draft = change.value; }
-                    on.keydown: { pressed: key-event ->
+                    on.input: { change: events.input-change -> draft = change.value; }
+                    on.keydown: { pressed: events.key-event ->
                         if pressed.key == "Enter" {
                             items = added(items, draft);
                             draft = "";

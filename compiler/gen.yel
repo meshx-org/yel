@@ -69,8 +69,6 @@ resource Gen {
     // the core wasm funcs the component imports (the canonical ABI's), by their C names
     core-imports: map<string, CoreImport>,
     wit-used: map<string, bool>,
-    // each WIT interface's version (ns:name/iface to 0.3.0)
-    wit-versions: map<string, string>,
     // the types as written, for a component's boundary (the code holds them as C does, a literal
     // or union type as its kinds): records' fields, variants' cases' payloads (unit for none),
     // funcs' signatures; and the literal and union types aliases name (by how they show), and the
@@ -202,7 +200,6 @@ module gen {
             lifted: [], env-decls: [], envs: 0, observed-reads: map.new(), observed-writes: [],
             extern-effects: map.new(),
             value-variants: map.new(),
-            wit-versions: map.new(),
             wit-fields: map.new(),
             owned: map.new(),
             wit-cases: map.new(),
@@ -289,13 +286,6 @@ module gen {
                             type-params: [],
                         });
                         generator.wit-externs.set(extern-declaration.name, extern-declaration);
-                        let at = find-byte(extern-declaration.wit-module, 64).unwrap-or(-1);
-                        if at > 0 {
-                            generator.wit-versions.set(
-                                extern-declaration.wit-module.substring(0, at),
-                                extern-declaration.wit-module.substring(at + 1, extern-declaration.wit-module.len()),
-                            );
-                        }
                     } else {
                         generator.funcs.set(extern-declaration.name, {
                             c-name: extern-declaration.c-name,

@@ -56,3 +56,12 @@ module dom {
     remove: func(node: u32) {}
     add-event-listener: func(node: u32, event: string, handler-id: u32) {}
 }
+
+// what the host's events carry, as much as a view hears
+module events {
+    record click-event { ctrl: bool, shift: bool, alt: bool, meta: bool, }
+
+    record input-change { value: string, }
+
+    variant event-payload { none, click(click-event), value(string), input(input-change), }
+}

@@ -65,19 +65,31 @@ ARIA_KEYWORDS = ("true-false", "true-false-undefined", "tristate", "token")
 # exportparts (a list of names, and of name pairs).
 EXTRA_GLOBALS = {"exportparts": "string", "part": "string"}
 
-# What a handler is given, by the event (std's event-payload's cases, those an event of HTML's
-# carries; any other event gives the event-payload itself).
+# What a handler is given, by the event (the host's event-payload's cases, yel:ui/events', those
+# an event of HTML's carries; any other event gives the event-payload itself).
 PAYLOADS = {
-    **{e: "click-event" for e in (
+    **{e: "events.click-event" for e in (
         "click", "dblclick", "auxclick", "contextmenu", "mousedown", "mouseup", "mouseenter",
         "mouseleave", "mousemove", "mouseout", "mouseover",
     )},
-    **{e: "key-event" for e in ("keydown", "keyup", "keypress")},
-    **{e: "input-change" for e in ("input", "change")},
-    "paste": "clipboard-data",
-    **{e: "drop-event" for e in ("dragenter", "dragleave", "drop")},
+    **{e: "events.key-event" for e in ("keydown", "keyup", "keypress")},
+    **{e: "events.input-change" for e in ("input", "change")},
 }
-DEFAULT_PAYLOAD = "event-payload"
+DEFAULT_PAYLOAD = "events.event-payload"
+
+# What yel:ui adds to every element, the host's: what it gives when dragged and takes when
+# something is dropped on it or pasted into it (yel:ui/content), what it is told of each, and of a
+# transfer of its (yel:ui/transfers). What is dropped or pasted comes as on.receive, not as HTML's
+# drop or paste.
+HOST_FIELDS = [
+    ("accepts", "content.accepts"),
+    ("offers", "content.offer"),
+]
+HOST_EVENTS = [
+    ("receive", "content.receive-event"),
+    ("offered", "option<content.operation>"),
+    ("transfer", "transfers.status"),
+]
 
 
 # ---- reading the standard's HTML
@@ -507,6 +519,9 @@ def generate(spec, aria, commit, date):
         + inner(["// CSS Shadow Parts'"] + field_lines(sorted(EXTRA_GLOBALS.items()), reserved))
         + inner([f"// {ARIA_VERSION.split(' (')[0]}'s role and its states and properties"] + field_lines(aria_fields, reserved))
         + inner(event_lines(sorted(set(spec.events))))
+        + inner(["// yel:ui's: what is dragged from it and dropped on it, and its transfers"]
+                + field_lines(HOST_FIELDS, reserved)
+                + [f"on.{event}: func({payload});" for event, payload in HOST_EVENTS])
         + ["    }"]
     )
     widgets = ["\n".join(base)]
@@ -537,15 +552,18 @@ def generate(spec, aria, commit, date):
 // HTML's elements, each a widget (from "yel:widgets" include html;): its attributes, typed as the
 // standard gives their values (a boolean attribute bool, an integer s32, a floating-point number
 // f64, an enumerated one its keywords, the rest a string), and the events it defines, each given
-// what std's event-payload has for it; those every element has (with data-*, and ARIA's role and
-// aria-*, typed by their value types) declared once, by HTMLElement. @(container): one that is no
-// void element; its parts, when the standard names its children one by one.
+// what the host's event-payload (yel:ui/events) has for it; those every element has (with data-*,
+// ARIA's role and aria-*, typed by their value types, and yel:ui's content and transfers)
+// declared once, by HTMLElement. @(container): one that is no void element; its parts, when the
+// standard names its children one by one.
 
 package yel:widgets@0.1.0;
 
-from "yel:ui" include dom;
+from "yel:ui" include content, dom, events, transfers;
 
-// HTML's elements, as the standard has them: a page of them is an HTML app
+// HTML's elements, as the standard has them: a page of them is an HTML app. A trusted host draws
+// them all; the sandboxed one (meshx-shell's) only yel-protocol's tag specs, with yel-host's
+// allowlist's attributes
 module html {{
 """
     return header + "\n\n".join(widgets) + "\n}\n"

@@ -1980,9 +1980,9 @@ module gen {
         }
     }
 
-    // whether the type named n is a WIT interface's (used from it), not yel's (defined where it
-    // is used)
-    @(private) from-wit: func(generator: Gen, name: Name) -> bool {
+    // the WIT package whose interface the type named n is of (it is used from it); none: yel's
+    // (defined where it is used)
+    @(private) home-package: func(generator: Gen, name: Name) -> option<Package> {
         let scope = if generator.symbols.records.has(name) {
             generator.symbols.records[name].scope
         } else if generator.symbols.variants.has(name) {
@@ -1992,9 +1992,9 @@ module gen {
         } else if generator.symbols.resources.has(name) {
             generator.symbols.resources[name].scope
         } else {
-            return false;
+            return none;
         };
-        scope.pkg.wit
+        if scope.pkg.wit { some(scope.pkg) } else { none }
     }
 
     wit-interface: func(generator: Gen, module-name: string, funcs: list<Func>, out: list<string>) {
@@ -2006,14 +2006,14 @@ module gen {
         out.push(c"interface {wit-ident(module-name)} {");
         for declared in types {
             let type-name = intern(declared);
-            if from-wit(generator, type-name) {
+            let from = home-package(generator, type-name);
+            if from != none {
                 // a WIT interface's type: used from it
                 let dot = declared.len() - base-name(declared).len() - 1;
                 let iface = declared.substring(0, dot);
-                let version = if generator.wit-versions.has(iface) {
-                    "@" + generator.wit-versions[iface]
-                } else {
-                    ""
+                let version = match from {
+                    some(pkg) => if pkg.version == "" { "" } else { "@" + pkg.version },
+                    none => "",
                 };
                 out.push(c"  use {iface}{version}.{{wit-ident(base-name(declared))}};");
             } else if generator.set-types.has(declared) {

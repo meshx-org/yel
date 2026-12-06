@@ -9,6 +9,8 @@ module dom {
         s32(s32),
         f64(f64),
         color(color),
+        offer(content.offer),
+        accepts(content.accepts),
     }
 
     @(private) let next: u32;
@@ -62,4 +64,28 @@ module dom {
     // each listener added: its event, its handler's id
     @(private) let listened-events: list<string>;
     @(private) let listened-ids: list<u32>;
+}
+
+// what the host's events carry, as much as a view hears
+module events {
+    record click-event { ctrl: bool, shift: bool, alt: bool, meta: bool, }
+
+    record input-change { value: string, }
+
+    variant event-payload {
+        none,
+        click(click-event),
+        value(string),
+        input(input-change),
+        receive(content.receive-event),
+    }
+}
+
+// what is offered and taken (yel:ui's content, as much as the test needs)
+module content {
+    record offer { items: list<string>, }
+
+    record accepts { types: list<string>, }
+
+    record receive-event { items: list<string>, }
 }

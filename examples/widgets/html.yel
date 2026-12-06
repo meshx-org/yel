@@ -3,15 +3,18 @@
 // HTML's elements, each a widget (from "yel:widgets" include html;): its attributes, typed as the
 // standard gives their values (a boolean attribute bool, an integer s32, a floating-point number
 // f64, an enumerated one its keywords, the rest a string), and the events it defines, each given
-// what std's event-payload has for it; those every element has (with data-*, and ARIA's role and
-// aria-*, typed by their value types) declared once, by HTMLElement. @(container): one that is no
-// void element; its parts, when the standard names its children one by one.
+// what the host's event-payload (yel:ui/events) has for it; those every element has (with data-*,
+// ARIA's role and aria-*, typed by their value types, and yel:ui's content and transfers)
+// declared once, by HTMLElement. @(container): one that is no void element; its parts, when the
+// standard names its children one by one.
 
 package yel:widgets@0.1.0;
 
-from "yel:ui" include dom;
+from "yel:ui" include content, dom, events, transfers;
 
-// HTML's elements, as the standard has them: a page of them is an HTML app
+// HTML's elements, as the standard has them: a page of them is an HTML app. A trusted host draws
+// them all; the sandboxed one (meshx-shell's) only yel-protocol's tag specs, with yel-host's
+// allowlist's attributes
 module html {
     // the global attributes, every element's, and the events of every element: their base,
     // drawn by none
@@ -101,78 +104,84 @@ module html {
         aria-valuemin: f64;
         aria-valuenow: f64;
         aria-valuetext: string;
-        on.abort: func(event-payload);
-        on.auxclick: func(click-event);
-        on.beforeinput: func(event-payload);
-        on.beforematch: func(event-payload);
-        on.beforetoggle: func(event-payload);
-        on.blur: func(event-payload);
-        on.cancel: func(event-payload);
-        on.canplay: func(event-payload);
-        on.canplaythrough: func(event-payload);
-        on.change: func(input-change);
-        on.click: func(click-event);
-        on.close: func(event-payload);
-        on.command: func(event-payload);
-        on.contextlost: func(event-payload);
-        on.contextmenu: func(click-event);
-        on.contextrestored: func(event-payload);
-        on.copy: func(event-payload);
-        on.cuechange: func(event-payload);
-        on.cut: func(event-payload);
-        on.dblclick: func(click-event);
-        on.drag: func(event-payload);
-        on.dragend: func(event-payload);
-        on.dragenter: func(drop-event);
-        on.dragleave: func(drop-event);
-        on.dragover: func(event-payload);
-        on.dragstart: func(event-payload);
-        on.drop: func(drop-event);
-        on.durationchange: func(event-payload);
-        on.emptied: func(event-payload);
-        on.ended: func(event-payload);
-        on.error: func(event-payload);
-        on.focus: func(event-payload);
-        on.formdata: func(event-payload);
-        on.input: func(input-change);
-        on.invalid: func(event-payload);
-        on.keydown: func(key-event);
-        on.keypress: func(key-event);
-        on.keyup: func(key-event);
-        on.load: func(event-payload);
-        on.loadeddata: func(event-payload);
-        on.loadedmetadata: func(event-payload);
-        on.loadstart: func(event-payload);
-        on.mousedown: func(click-event);
-        on.mouseenter: func(click-event);
-        on.mouseleave: func(click-event);
-        on.mousemove: func(click-event);
-        on.mouseout: func(click-event);
-        on.mouseover: func(click-event);
-        on.mouseup: func(click-event);
-        on.paste: func(clipboard-data);
-        on.pause: func(event-payload);
-        on.play: func(event-payload);
-        on.playing: func(event-payload);
-        on.progress: func(event-payload);
-        on.ratechange: func(event-payload);
-        on.reset: func(event-payload);
-        on.resize: func(event-payload);
-        on.scroll: func(event-payload);
-        on.scrollend: func(event-payload);
-        on.securitypolicyviolation: func(event-payload);
-        on.seeked: func(event-payload);
-        on.seeking: func(event-payload);
-        on.select: func(event-payload);
-        on.slotchange: func(event-payload);
-        on.stalled: func(event-payload);
-        on.submit: func(event-payload);
-        on.suspend: func(event-payload);
-        on.timeupdate: func(event-payload);
-        on.toggle: func(event-payload);
-        on.volumechange: func(event-payload);
-        on.waiting: func(event-payload);
-        on.wheel: func(event-payload);
+        on.abort: func(events.event-payload);
+        on.auxclick: func(events.click-event);
+        on.beforeinput: func(events.event-payload);
+        on.beforematch: func(events.event-payload);
+        on.beforetoggle: func(events.event-payload);
+        on.blur: func(events.event-payload);
+        on.cancel: func(events.event-payload);
+        on.canplay: func(events.event-payload);
+        on.canplaythrough: func(events.event-payload);
+        on.change: func(events.input-change);
+        on.click: func(events.click-event);
+        on.close: func(events.event-payload);
+        on.command: func(events.event-payload);
+        on.contextlost: func(events.event-payload);
+        on.contextmenu: func(events.click-event);
+        on.contextrestored: func(events.event-payload);
+        on.copy: func(events.event-payload);
+        on.cuechange: func(events.event-payload);
+        on.cut: func(events.event-payload);
+        on.dblclick: func(events.click-event);
+        on.drag: func(events.event-payload);
+        on.dragend: func(events.event-payload);
+        on.dragenter: func(events.event-payload);
+        on.dragleave: func(events.event-payload);
+        on.dragover: func(events.event-payload);
+        on.dragstart: func(events.event-payload);
+        on.drop: func(events.event-payload);
+        on.durationchange: func(events.event-payload);
+        on.emptied: func(events.event-payload);
+        on.ended: func(events.event-payload);
+        on.error: func(events.event-payload);
+        on.focus: func(events.event-payload);
+        on.formdata: func(events.event-payload);
+        on.input: func(events.input-change);
+        on.invalid: func(events.event-payload);
+        on.keydown: func(events.key-event);
+        on.keypress: func(events.key-event);
+        on.keyup: func(events.key-event);
+        on.load: func(events.event-payload);
+        on.loadeddata: func(events.event-payload);
+        on.loadedmetadata: func(events.event-payload);
+        on.loadstart: func(events.event-payload);
+        on.mousedown: func(events.click-event);
+        on.mouseenter: func(events.click-event);
+        on.mouseleave: func(events.click-event);
+        on.mousemove: func(events.click-event);
+        on.mouseout: func(events.click-event);
+        on.mouseover: func(events.click-event);
+        on.mouseup: func(events.click-event);
+        on.paste: func(events.event-payload);
+        on.pause: func(events.event-payload);
+        on.play: func(events.event-payload);
+        on.playing: func(events.event-payload);
+        on.progress: func(events.event-payload);
+        on.ratechange: func(events.event-payload);
+        on.reset: func(events.event-payload);
+        on.resize: func(events.event-payload);
+        on.scroll: func(events.event-payload);
+        on.scrollend: func(events.event-payload);
+        on.securitypolicyviolation: func(events.event-payload);
+        on.seeked: func(events.event-payload);
+        on.seeking: func(events.event-payload);
+        on.select: func(events.event-payload);
+        on.slotchange: func(events.event-payload);
+        on.stalled: func(events.event-payload);
+        on.submit: func(events.event-payload);
+        on.suspend: func(events.event-payload);
+        on.timeupdate: func(events.event-payload);
+        on.toggle: func(events.event-payload);
+        on.volumechange: func(events.event-payload);
+        on.waiting: func(events.event-payload);
+        on.wheel: func(events.event-payload);
+        // yel:ui's: what is dragged from it and dropped on it, and its transfers
+        accepts: content.accepts;
+        offers: content.offer;
+        on.receive: func(content.receive-event);
+        on.offered: func(option<content.operation>);
+        on.transfer: func(transfers.status);
     }
 
     // a: Hyperlink (HTMLAnchorElement)
@@ -246,24 +255,24 @@ module html {
 
     // body: Document body (HTMLBodyElement)
     @(container) widget body: HTMLElement {
-        on.afterprint: func(event-payload);
-        on.beforeprint: func(event-payload);
-        on.beforeunload: func(event-payload);
-        on.hashchange: func(event-payload);
-        on.languagechange: func(event-payload);
-        on.message: func(event-payload);
-        on.messageerror: func(event-payload);
-        on.offline: func(event-payload);
-        on.online: func(event-payload);
-        on.pagehide: func(event-payload);
-        on.pagereveal: func(event-payload);
-        on.pageshow: func(event-payload);
-        on.pageswap: func(event-payload);
-        on.popstate: func(event-payload);
-        on.rejectionhandled: func(event-payload);
-        on.storage: func(event-payload);
-        on.unhandledrejection: func(event-payload);
-        on.unload: func(event-payload);
+        on.afterprint: func(events.event-payload);
+        on.beforeprint: func(events.event-payload);
+        on.beforeunload: func(events.event-payload);
+        on.hashchange: func(events.event-payload);
+        on.languagechange: func(events.event-payload);
+        on.message: func(events.event-payload);
+        on.messageerror: func(events.event-payload);
+        on.offline: func(events.event-payload);
+        on.online: func(events.event-payload);
+        on.pagehide: func(events.event-payload);
+        on.pagereveal: func(events.event-payload);
+        on.pageshow: func(events.event-payload);
+        on.pageswap: func(events.event-payload);
+        on.popstate: func(events.event-payload);
+        on.rejectionhandled: func(events.event-payload);
+        on.storage: func(events.event-payload);
+        on.unhandledrejection: func(events.event-payload);
+        on.unload: func(events.event-payload);
     }
 
     // br: Line break, e.g. in poem or postal address (HTMLBRElement)

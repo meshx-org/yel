@@ -5,7 +5,10 @@ module ui {
     @(base) widget Element {
         // (every attribute named data-something: the host given its name)
         data-*: string;
-        on.click: func(click-event);
+        offers: content.offer;
+        accepts: content.accepts;
+        on.click: func(events.click-event);
+        on.receive: func(content.receive-event);
     }
 
     @(container) widget VStack: Element {}
@@ -24,6 +27,6 @@ module ui {
 
     widget Input: Element {
         value: string;
-        on.input: func(input-change);
+        on.input: func(events.input-change);
     }
 }

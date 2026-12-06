@@ -1,0 +1,4 @@
+show(quiet)
+show(receive((paste, [{name: some("Budget"), values: [text("x")]}, {name: none, values: []}])))
+make("one")
+both()

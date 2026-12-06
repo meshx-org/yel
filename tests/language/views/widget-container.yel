@@ -8,3 +8,12 @@ module ui {
     @(container)
     record Card { title: string, }
 }
+
+// what the host's events carry, as much as a view hears
+module events {
+    record click-event { ctrl: bool, shift: bool, alt: bool, meta: bool, }
+
+    record input-change { value: string, }
+
+    variant event-payload { none, click(click-event), value(string), input(input-change), }
+}
