@@ -58,7 +58,7 @@ module form-view {
         VStack {
             Input {
                 value: text
-                on.input: { change: input-change -> text = change.value; }
+                on.input: { change: events.input-change -> text = change.value; }
             }
             Button {
                 "Go"
@@ -279,137 +279,166 @@ module lets-view {
     }
 }
 
-main: func() {
+// what an element offers kept current, and told again only where it differs; what it takes; and
+// what was received, as its type says
+module parcel-view {
+    view Parcel {
+        picked: list<string> = [];
+        @(private) taken: string = "nothing";
+
+        VStack {
+            offers: { items: picked, }
+            accepts: { types: ["text/plain",], }
+            on.receive: { got -> taken = got.items.join(" and "); }
+            Text { "{taken}" }
+        }
+    }
+}
+
+main: async func() {
     let c = counter-view.new();
     print("mount\n");
-    counter-view.mount(c, 0);
+    wait counter-view.mount(c, 0);
     print("click (handler 1)\n");
-    counter-view.dispatch(c, 1, event-payload.none);
+    wait counter-view.dispatch(c, 1, events.event-payload.none);
     print("click\n");
-    counter-view.dispatch(c, 1, event-payload.none);
+    wait counter-view.dispatch(c, 1, events.event-payload.none);
     print("set-name grace\n");
-    counter-view.set-name(c, "grace");
+    wait counter-view.set-name(c, "grace");
     print("set-name grace again: nothing\n");
-    counter-view.set-name(c, "grace");
+    wait counter-view.set-name(c, "grace");
     print("unmount\n");
     counter-view.unmount(c);
 
     let t = list-view.new();
     print("todo: mount\n");
-    list-view.mount(t, 0);
+    wait list-view.mount(t, 0);
     print("todo: items a, b\n");
-    list-view.set-items(t, ["a", "b",]);
+    wait list-view.set-items(t, ["a", "b",]);
     print("todo: a, b, c (busy; rows a and b kept)\n");
-    list-view.set-items(t, ["a", "b", "c",]);
+    wait list-view.set-items(t, ["a", "b", "c",]);
     print("todo: click c's row\n");
-    list-view.dispatch(t, dom.last-handler("click"), event-payload.none);
+    wait list-view.dispatch(t, dom.last-handler("click"), events.event-payload.none);
     print("todo: c, a (b let go)\n");
-    list-view.set-items(t, ["c", "a",]);
+    wait list-view.set-items(t, ["c", "a",]);
     print("todo: none\n");
-    list-view.set-items(t, []);
+    wait list-view.set-items(t, []);
     print("todo: unmount\n");
     list-view.unmount(t);
 
     let f = form-view.new();
     print("form: mount\n");
-    form-view.mount(f, 0);
+    wait form-view.mount(f, 0);
     print("form: input hi\n");
-    form-view.dispatch(f, dom.last-handler("input"), event-payload.input({ value: "hi", }));
+    wait form-view.dispatch(f, dom.last-handler("input"), events.event-payload.input({ value: "hi", }));
     print("form: a value, not an input: nothing\n");
-    form-view.dispatch(f, dom.last-handler("input"), event-payload.value("no"));
+    wait form-view.dispatch(f, dom.last-handler("input"), events.event-payload.value("no"));
     print("form: shift-click\n");
-    form-view.dispatch(f, dom.last-handler("click"), event-payload.click({ ctrl: false, shift: true, alt: false, meta: false, }));
+    wait form-view.dispatch(f, dom.last-handler("click"), events.event-payload.click({ ctrl: false, shift: true, alt: false, meta: false, }));
     print("form: plain click: nothing\n");
-    form-view.dispatch(f, dom.last-handler("click"), event-payload.click({ ctrl: false, shift: false, alt: false, meta: false, }));
+    wait form-view.dispatch(f, dom.last-handler("click"), events.event-payload.click({ ctrl: false, shift: false, alt: false, meta: false, }));
     form-view.unmount(f);
 
     let rows = rows-view.new();
     let entry = { id: s32, label: string, starred: bool -> let one: entry = { id: id, label: label, starred: starred, }; one };
     print("rows: mount a, b, c, d (d starred)\n");
-    rows-view.mount(rows, 0);
-    rows-view.set-entries(rows, [entry(1, "a", false), entry(2, "b", false), entry(3, "c", false), entry(4, "d", true),]);
+    wait rows-view.mount(rows, 0);
+    wait rows-view.set-entries(rows, [entry(1, "a", false), entry(2, "b", false), entry(3, "c", false), entry(4, "d", true),]);
     print("rows: b renamed (its text only)\n");
-    rows-view.set-entries(rows, [entry(1, "a", false), entry(2, "B", false), entry(3, "c", false), entry(4, "d", true),]);
+    wait rows-view.set-entries(rows, [entry(1, "a", false), entry(2, "B", false), entry(3, "c", false), entry(4, "d", true),]);
     print("rows: d to the front (one row moved, its badge with it)\n");
-    rows-view.set-entries(rows, [entry(4, "d", true), entry(1, "a", false), entry(2, "B", false), entry(3, "c", false),]);
+    wait rows-view.set-entries(rows, [entry(4, "d", true), entry(1, "a", false), entry(2, "B", false), entry(3, "c", false),]);
     print("rows: a starred (its badge made)\n");
-    rows-view.set-entries(rows, [entry(4, "d", true), entry(1, "a", true), entry(2, "B", false), entry(3, "c", false),]);
+    wait rows-view.set-entries(rows, [entry(4, "d", true), entry(1, "a", true), entry(2, "B", false), entry(3, "c", false),]);
     rows-view.unmount(rows);
 
     let groups = groups-view.new();
     let group = { id: s32, title: string, members: list<string> -> let one: group = { id: id, title: title, members: members, }; one };
     print("groups: mount x (a, b), y (c)\n");
-    groups-view.mount(groups, 0);
-    groups-view.set-groups(groups, [group(1, "x", ["a", "b",]), group(2, "y", ["c",]),]);
+    wait groups-view.mount(groups, 0);
+    wait groups-view.set-groups(groups, [group(1, "x", ["a", "b",]), group(2, "y", ["c",]),]);
     print("groups: x renamed X (its title and its members' texts)\n");
-    groups-view.set-groups(groups, [group(1, "X", ["a", "b",]), group(2, "y", ["c",]),]);
+    wait groups-view.set-groups(groups, [group(1, "X", ["a", "b",]), group(2, "y", ["c",]),]);
     print("groups: y to the front (its title, member and badge with it)\n");
-    groups-view.set-groups(groups, [group(2, "y", ["c",]), group(1, "X", ["a", "b",]),]);
+    wait groups-view.set-groups(groups, [group(2, "y", ["c",]), group(1, "X", ["a", "b",]),]);
     print("groups: d added to y (one inner row)\n");
-    groups-view.set-groups(groups, [group(2, "y", ["c", "d",]), group(1, "X", ["a", "b",]),]);
+    wait groups-view.set-groups(groups, [group(2, "y", ["c", "d",]), group(1, "X", ["a", "b",]),]);
     groups-view.unmount(groups);
 
     let panel = panel-view.new();
     print("panel: mount\n");
-    panel-view.mount(panel, 0);
+    wait panel-view.mount(panel, 0);
     print("panel: title b (the child's text only)\n");
-    panel-view.set-title(panel, "b");
+    wait panel-view.set-title(panel, "b");
     print("panel: click the inner label (its own state)\n");
-    panel-view.dispatch(panel, dom.last-handler("click"), event-payload.none);
+    wait panel-view.dispatch(panel, dom.last-handler("click"), events.event-payload.none);
     print("panel: closed (the inner label let go, its node removed once)\n");
-    panel-view.set-open(panel, false);
+    wait panel-view.set-open(panel, false);
     print("panel: names p, q\n");
-    panel-view.set-names(panel, ["p", "q",]);
+    wait panel-view.set-names(panel, ["p", "q",]);
     print("panel: q, p (one label moved)\n");
-    panel-view.set-names(panel, ["q", "p",]);
+    wait panel-view.set-names(panel, ["q", "p",]);
     print("panel: unmount\n");
     panel-view.unmount(panel);
 
     let chooser = chooser-view.new();
     print("chooser: mount\n");
-    chooser-view.mount(chooser, 0);
+    wait chooser-view.mount(chooser, 0);
     let clicks = dom.handler-ids("click");
     print("chooser: red picked (the picker calls on.pick)\n");
-    chooser-view.dispatch(chooser, clicks[clicks.len() - 2], event-payload.none);
+    wait chooser-view.dispatch(chooser, clicks[clicks.len() - 2], events.event-payload.none);
     print("chooser: close (the picker calls on.close: it is let go)\n");
-    chooser-view.dispatch(chooser, clicks[clicks.len() - 1], event-payload.none);
+    wait chooser-view.dispatch(chooser, clicks[clicks.len() - 1], events.event-payload.none);
     chooser-view.unmount(chooser);
 
     let tabs = tabs-view.new();
     print("tabs: mount (b)\n");
-    tabs-view.mount(tabs, 0);
+    wait tabs-view.mount(tabs, 0);
     print("tabs: a (third never made)\n");
-    tabs-view.set-tab(tabs, "a");
+    wait tabs-view.set-tab(tabs, "a");
     tabs-view.unmount(tabs);
     let opened = opened-view.new();
     print("mount at meshx://cloud/~/logs (never the default)\n");
-    opened-view.mount(opened, 0, "meshx://cloud/~/logs");
+    wait opened-view.mount(opened, 0, "meshx://cloud/~/logs");
     print("set-intent meshx://cloud/~/usage\n");
-    opened-view.set-intent(opened, "meshx://cloud/~/usage");
+    wait opened-view.set-intent(opened, "meshx://cloud/~/usage");
     opened-view.unmount(opened);
 
     let framed = framed-view.new();
     print("framed: mount (the card's title, the items given, the card's badge)\n");
-    framed-view.mount(framed, 0);
+    wait framed-view.mount(framed, 0);
     let pressed = dom.handler-ids("click");
     print("framed: click + (the giver's count: its text and the card's title)\n");
-    framed-view.dispatch(framed, pressed[pressed.len() - 2], event-payload.none);
+    wait framed-view.dispatch(framed, pressed[pressed.len() - 2], events.event-payload.none);
     print("framed: click hide (the giver's if, in the card)\n");
-    framed-view.dispatch(framed, pressed[pressed.len() - 1], event-payload.none);
+    wait framed-view.dispatch(framed, pressed[pressed.len() - 1], events.event-payload.none);
     print("framed: unmount\n");
     framed-view.unmount(framed);
 
     let filtered = lets-view.new();
-    lets-view.set-items(filtered, ["apple", "banana", "cherry",]);
-    lets-view.set-title(filtered, "fruit");
+    wait lets-view.set-items(filtered, ["apple", "banana", "cherry",]);
+    wait lets-view.set-title(filtered, "fruit");
     print("lets: mount (shown made once, though count and the for read it)\n");
-    lets-view.mount(filtered, 0);
+    wait lets-view.mount(filtered, 0);
     print("lets: click (shown not made again)\n");
-    lets-view.dispatch(filtered, dom.last-handler("click"), event-payload.none);
+    wait lets-view.dispatch(filtered, dom.last-handler("click"), events.event-payload.none);
     print("lets: query an (shown made again; the untracked text kept)\n");
-    lets-view.set-query(filtered, "an");
+    wait lets-view.set-query(filtered, "an");
     print("lets: items + date (shown made again; opened kept)\n");
-    lets-view.set-items(filtered, ["apple", "banana", "cherry", "date",]);
+    wait lets-view.set-items(filtered, ["apple", "banana", "cherry", "date",]);
     print("lets: unmount\n");
     lets-view.unmount(filtered);
+
+    let parcel = parcel-view.new();
+    wait parcel-view.set-picked(parcel, ["a",]);
+    print("parcel: mount\n");
+    wait parcel-view.mount(parcel, 0);
+    print("parcel: picked as it was (told nothing)\n");
+    wait parcel-view.set-picked(parcel, ["a",]);
+    print("parcel: picked a, b\n");
+    wait parcel-view.set-picked(parcel, ["a", "b",]);
+    print("parcel: received\n");
+    wait parcel-view.dispatch(parcel, dom.last-handler("receive"), events.event-payload.receive({ items: ["c", "d",], }));
+    print("parcel: unmount\n");
+    parcel-view.unmount(parcel);
 }

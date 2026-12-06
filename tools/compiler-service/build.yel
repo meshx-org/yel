@@ -1,0 +1,18 @@
+// Builds the compiler-service as a WASI 0.2 component (yel-out/compiler-service.wasm), exporting
+// meshx:yel-compiler/compiler. jco transpiles it for the yel-viewer.
+//
+//   WASI_SDK=<dir> yelc build            (or yelc build -Dwasi-sdk=<dir>)
+
+from "std:build" include build;
+
+main: async func() {
+    wait build.run({ b ->
+        let c = b.component("compiler-service", "src");
+        // the compiler package is pulled in by src/service.yel's `from "../../../compiler"` import.
+        // these -I dirs resolve the packages it and the service include:
+        // std:encoding/json, and the WASI WIT (filesystem, clocks, cli, random)
+        c.include("../../runtime/std");
+        c.wit("../../runtime/wit");
+        b.install(c);
+    });
+}

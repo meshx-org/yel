@@ -1,0 +1,61 @@
+// The compiler's analysis library as a WASI 0.2 component, for the yel-viewer playground: each
+// export takes source as a string and returns JSON, so the browser can check and inspect yel
+// without a native toolchain. The prelude and std are read at runtime from the component's
+// filesystem (seeded by the viewer), exactly as yelc check reads them from disk.
+//
+// A reactor (no main): module compiler's visible funcs are the component's WIT exports.
+
+package meshx:yel-compiler@0.1.0;
+
+from "../../../compiler" include analysis;
+from "std:encoding/json" include json;
+
+// where analysis reads the prelude (std's core is loaded from runtime/std beside it)
+const PRELUDE: string = "runtime/prelude.yel";
+
+module compiler {
+    // version information about the compiler
+    record version-info { version: string, commit: string, commit-date: string, build-time: string, }
+
+    version: func() -> version-info {
+        { version: "dev", commit: "", commit-date: "", build-time: "", }
+    }
+
+    // check source (one file at path) and return its diagnostics as a JSON array
+    check: async func(path: string, source: string) -> string {
+        let overlays: map<string, string> = map.new();
+        overlays.set(path, source);
+        let context = analysis.context(path, overlays);
+        context.mode = "names";
+        let checked = wait analysis.check(context, PRELUDE, []);
+        let diagnostics: list<json.value> = [];
+        for problem in checked.problems {
+            diagnostics.push(diagnostic-json(problem));
+        }
+        json.write(json.value.array(diagnostics))
+    }
+
+    // a problem as the viewer's Diagnostic: 1-based line and column (bytes), a byte length, the
+    // message with its label, and a severity (yel has only errors)
+    @(private) diagnostic-json: func(problem: analysis.Problem) -> json.value {
+        let place = problem.place;
+        let message = problem.message;
+        if problem.label != "" { message = message + "\n" + problem.label; }
+        json.object([
+            ("message", json.value.text(message)),
+            ("line", json.value.number("{place.line}")),
+            ("column", json.value.number("{place.col}")),
+            ("length", json.value.number("{span-length(place)}")),
+            ("severity", json.value.text("error")),
+        ])
+    }
+
+    // the length of a place, in bytes: the columns on a single-line span, else 1
+    @(private) span-length: func(place: analysis.Place) -> s64 {
+        if place.line == 0 { return 0; }
+        if place.line == place.end-line {
+            let n = place.end-col - place.col;
+            if n > 0 { n } else { 1 }
+        } else { 1 }
+    }
+}

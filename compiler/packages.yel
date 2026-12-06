@@ -19,6 +19,8 @@ resource Program {
     wit-read: bool,
     wit-types: map<string, Type>,
     wit-done: map<string, bool>,
+    // the module of the host's events its views' handlers are given (its key; "": no views yet)
+    events-key: string,
     root: Package,
     // what not everyone may name (@(private), @(private="file")), by key: declarations, and
     // modules (their package's prefix and name)
@@ -115,6 +117,7 @@ module packages {
         }
         // (a package with views: the compiler's view-host module too, what they do with the host's
         // dom; once: an editor's next check lists it as one of its files)
+        let host-scope: option<Scope> = none;
         let host-file = (if wait diagnostics.is-source-dir(prog.context, dir) { dir } else { dir-name(dir) }) + "/yel-view-host.yel";
         if pkg.views && !files.contains(host-file) {
             prog.context.overlays.set(host-file, view-host-source(pkg.views-dom));
@@ -123,6 +126,7 @@ module packages {
             reading.scope = { pkg: pkg, module: "", file: host-file, build: reading.scope.build, includes: map.new(), requests: [], private: "", };
             lower.declarations(reading, prog.decls);
             scopes.push(reading.scope);
+            host-scope = some(reading.scope);
         }
         // an included package's items are keyed by its id
         if !root {
@@ -140,6 +144,10 @@ module packages {
         for sc in scopes {
             for request in sc.requests { wait include(prog, pkg, sc, request); }
         }
+        match host-scope {
+            some(host) => wait bind-events(prog, pkg, scopes, host, at),
+            none => {}
+        }
         pkg.state = 1;
         pkg
     }
@@ -147,7 +155,7 @@ module packages {
     // the view-host module a package with views has (the compiler's, as the file yel-view-host.yel):
     // its dom from where its views' is (an include's spec; "": the package's own module dom)
     view-host-source: func(dom-from: string) -> string {
-        let including = if dom-from == "" { "" } else { "from \"{dom-from}\" include dom;" };
+        let including = if dom-from == "" { "" } else { "from \"{dom-from}\" include dom, events;" };
         c"// What the views of this package do with the host's dom (the compiler adds this file to a package
 // that has views): std's view-nodes given the program's dom, a value as the host takes it, a style
 // set or kept current
@@ -164,9 +172,20 @@ module packages {
             remove: { node: u32 -> dom.remove(node); },
             element: { tag: string -> dom.create-element(tag) },
             text: { content: string -> dom.create-text(content) },
-            attribute: { node: u32, name: string, value: view-nodes.Value -> dom.set-attribute(node, name, host-value(value)); },
+            attribute: { node: u32, name: string, value: view-nodes.Value -> set-value(node, name, value); },
             style: { node: u32, name: string, value: view-nodes.Value -> dom.set-style(node, name, host-value(value)); },
             set-text: { node: u32, content: string -> dom.set-text-content(node, content); },
+        }
+    }
+
+    // an attribute set: what only the host has a type for by what its widget says sets it
+    set-value: func(node: u32, name: string, v: view-nodes.Value) {
+        match v {
+            other(made) => {
+                let set = made.set;
+                set(node, name);
+            }
+            _ => dom.set-attribute(node, name, host-value(v)),
         }
     }
 
@@ -177,6 +196,7 @@ module packages {
             flag(x) => dom.attribute-value.%bool(x),
             whole(x) => dom.attribute-value.%s32(x),
             real(x) => dom.attribute-value.%f64(x),
+            other(made) => dom.attribute-value.str(made.shown),
         }
     }
 
@@ -200,6 +220,102 @@ module packages {
         let last = read();
         dom.set-style(node, name, style-value(last));
         reactive.watch(read, last, { now -> dom.set-style(node, name, style-value(now)); });
+    }
+}
+"
+    }
+
+    // a package with views or widgets: what its host's events carry (its module events, of the
+    // package its dom is of), and the table of handlers given it, in its files as view-event-types
+    // and view-events
+    bind-events: async func(prog: Program, pkg: Package, scopes: list<Scope>, host: Scope, at: string) {
+        if pkg.views-dom == "" && !pkg.modules.has("events") {
+            diagnostics.report(
+                prog.context,
+                diagnostics.error-at(if at == "" { pkg.dir } else { at }, "a package with views has its host's events beside its dom (module events: what each carries, event-payload)"),
+            );
+            return;
+        }
+        let key = if pkg.views-dom == "" { pkg.prefix + "events" } else { host.includes.get("events").unwrap-or("") };
+        // (no such module: told by the include)
+        if key == "" { return; }
+        let path = clean-path(prog.library + "/yel-view-events.yel");
+        if !prog.packages.has(path) {
+            prog.context.overlays.set(path, view-events-source());
+            let _ = wait load-package(prog, path, "the compiler");
+            for declaration in prog.decls {
+                let sc = declared-scope(declaration);
+                if sc.pkg.dir == path { sc.includes.set("events", key); }
+            }
+            prog.events-key = key;
+        } else if prog.events-key != key {
+            diagnostics.report(
+                prog.context,
+                diagnostics.error-at(if at == "" { pkg.dir } else { at }, "the views here are of two hosts: events of {prog.events-key} and of {key}"),
+            );
+        }
+        for sc in scopes {
+            sc.includes.set("view-event-types", key);
+            sc.includes.set("view-events", "yel:views/view-events");
+        }
+    }
+
+    // the table of a program's handlers (a package of the compiler's, one to a program, as the file
+    // yel-view-events.yel): typed by what its host's events carry
+    view-events-source: func() -> string {
+        c"// A view's event handlers by id (what a view's dispatch is given: the id its listener was added
+// with, from 1 as yel-solid's), and the flush after each: the effects what the handler changed
+// runs. A view (compiler/lower.yel's lowering) makes one for each `on.event: { … }`
+// (owned-handler), let go with the owner it was made under (a branch shown no more, a row removed,
+// the view unmounted). Each is given what its event carries (event-payload: the host's). The
+// compiler adds this package to a program that has views.
+package yel:views;
+
+module view-events {
+    @(private) let handlers: list<option<func(events.event-payload)>>;
+    @(private) let released: list<u32>;
+
+    // run, under a new id
+    handler: func(run: func(events.event-payload)) -> u32 {
+        let spare = released;
+        if spare.len() > 0 {
+            let id = spare.pop();
+            let all = handlers;
+            all[(id - 1) as s64] = some(run);
+            return id;
+        }
+        let all = handlers;
+        all.push(some(run));
+        all.len() as u32
+    }
+
+    // run, under a new id let go with the owner it is made under (a branch's, a row's, the
+    // view's)
+    owned-handler: func(run: func(events.event-payload)) -> u32 {
+        let id = handler(run);
+        reactive.on-cleanup({ -> release(id); });
+        id
+    }
+
+    // an id let go: its handler gone, the id another's later
+    release: func(id: u32) {
+        let all = handlers;
+        all[(id - 1) as s64] = none;
+        let spare = released;
+        spare.push(id);
+    }
+
+    // the handler of an id run with what its event carries (none: a stale id, from before it was
+    // let go), then what it changed
+    dispatch: func(id: u32, payload: events.event-payload) {
+        let all = handlers;
+        if id >= 1 && (id as s64) <= all.len() {
+            match all[(id - 1) as s64] {
+                some(run) => run(payload),
+                none => {}
+            }
+        }
+        reactive.flush();
     }
 }
 "

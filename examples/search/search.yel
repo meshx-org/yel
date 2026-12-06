@@ -6,7 +6,7 @@
 
 package yel:search@0.1.0;
 
-from "yel:ui" include dom;
+from "yel:ui" include dom, events;
 from "yel:widgets" include meshx;
 
 module app-component {
@@ -21,8 +21,8 @@ module app-component {
                 value: query
                 placeholder: "Find a region"
                 aria-label: "Find a region"
-                on.input: { change: input-change -> query = change.value; }
-                on.keydown: { pressed: key-event ->
+                on.input: { change: events.input-change -> query = change.value; }
+                on.keydown: { pressed: events.key-event ->
                     if pressed.key == "Escape" { query = ""; }
                 }
             }

@@ -1816,6 +1816,7 @@ module lower {
         };
         // (its module a widget set's: no interface of the component)
         if lowering.scope.module != "" { lowering.scope.pkg.modules.set(lowering.scope.module, "widgets"); }
+        note-host(lowering);
         // (a base: its fields other widgets', nothing of its own)
         if lowering.base { return; }
         let node-type = Type.num("u32");
@@ -1861,7 +1862,7 @@ module lower {
             }
             let case = attribute-case(ty);
             if case == "" {
-                view-error(lowering, at, "{written}: a widget's attribute is a string (or strings: \"a\" | \"b\"), bool, s32, f64 or dom.color");
+                view-error(lowering, at, "{written}: a widget's attribute is a string (or strings: \"a\" | \"b\"), bool, s32, f64, dom.color, content.offer or content.accepts");
                 continue;
             }
             let value = build.method(build.field(build.name("dom"), "attribute-value"), case, [build.name("value"),]);
@@ -1871,13 +1872,17 @@ module lower {
             // (a value of the attribute's type, as itself: what reads one kept current is typed
             // by, its literals ("bold") the attribute's; and as the host takes it)
             made("as-{written}", ["value",], [ty,], ty, [build.value(build.name("value")),]);
-            // (as std's view-nodes.Value; a color's kept only as a style is)
+            // (as std's view-nodes.Value: what only the host has a type for (a color, what is
+            // offered), what sets it, and itself shown, by which one is told from the next)
             let as-value = if case == "str" { "text" } else if case == "bool" { "flag" } else if case == "s32" { "whole" } else if case == "f64" { "real" } else { "" };
-            if as-value != "" {
-                made("value-{written}", ["value",], [ty,], Type.named(intern("view-nodes.Value")), [
-                    build.value(build.method(build.field(build.name("view-nodes"), "Value"), as-value, [build.name("value"),])),
-                ]);
-            }
+            let kept = if as-value != "" {
+                build.method(build.field(build.name("view-nodes"), "Value"), as-value, [build.name("value"),])
+            } else {
+                let setting = build.run(build.module-call("dom", "set-attribute", [build.name("node"), build.name("name"), value,]));
+                let shown = lower.node(ExprKind.interp([build.call("~format", [build.name("value"), build.text("?"),]),]), nowhere());
+                build.module-call("view-nodes", "other", [shown, build.closure-of(["node", "name",], [setting,]),])
+            };
+            made("value-{written}", ["value",], [ty,], Type.named(intern("view-nodes.Value")), [build.value(kept),]);
         }
     }
 
@@ -1959,10 +1964,11 @@ module lower {
             view-error(lowering, at, "on.{event} gives one value, what the event carries: func(T)");
             return none;
         }
-        let written = written-type(shape.params[0]);
+        // (the type by its own name, whatever its module is called here)
+        let written = own-name(shape.params[0]);
         if written == "event-payload" { return some([build.run(build.call("run", [build.name("payload"),])),]); }
-        let types = ["click-event", "selection", "string", "drop-event", "key-event", "input-change", "clipboard-data", "grid-cell", "grid-range",];
-        let cases = ["click", "select", "value", "drop", "key", "input", "paste", "cell", "range",];
+        let types = ["click-event", "selection", "string", "key-event", "input-change", "grid-cell", "grid-range", "receive-event", "option<operation>", "status",];
+        let cases = ["click", "select", "value", "key", "input", "cell", "range", "receive", "offered", "transfer",];
         let index = types.index-of(written);
         if index < 0 {
             view-error(lowering, at, "on.{event}: an event carries an event-payload, or one of its cases' values ({types.join(", ")}), not {written}");
@@ -1973,13 +1979,36 @@ module lower {
         some([build.run(given),])
     }
 
+    // a type as an event's is told by: its name without its module's, an option's as its item's
+    @(private) own-name: func(given: Type) -> string {
+        match given {
+            option-type(item) => "option<{own-name(item)}>",
+            named(name) => base-name(name-text(name)),
+            _ => written-type(given),
+        }
+    }
+
+    // where this file's dom is, its package's views' and widgets' (packages.yel: their view-host
+    // module, and the handlers' table)
+    @(private) note-host: func(lowering: Lowerer) {
+        lowering.scope.pkg.views = true;
+        for request in lowering.scope.requests {
+            if request.names.contains("dom") { lowering.scope.pkg.views-dom = request.spec; }
+        }
+    }
+
     // the case of dom.attribute-value an attribute of type t is set as ("": none)
     @(private) attribute-case: func(given: Type) -> string {
         match given {
             string-type => "str",
             bool-type => "bool",
             num(name) => if name == "s32" || name == "f64" { name } else { "" },
-            named(name) => if name-text(name) == "dom.color" { "color" } else { "" },
+            named(name) => match name-text(name) {
+                "dom.color" => "color",
+                "content.offer" => "offer",
+                "content.accepts" => "accepts",
+                _ => "",
+            },
             singleton(single) => attribute-case(single.base),
             union-type(members) => {
                 if members.len() == 0 { return ""; }
@@ -2267,10 +2296,7 @@ module lower {
         inside.push(build.bind("view-host-dom", build.module-call("view-host", "host", [])));
         // (its package then has the compiler's view-host module, its dom where this file's is:
         // packages.yel)
-        lowering.scope.pkg.views = true;
-        for request in lowering.scope.requests {
-            if request.names.contains("dom") { lowering.scope.pkg.views-dom = request.spec; }
-        }
+        note-host(lowering);
         let tree = view-element-stmts(lowering, writer, top, { parent: "", anchor: "", nodes: "", }, inside);
         inside.push(build.set-field(self(), "view-tree", build.name(tree)));
         // (what a view that has this one in its tree calls, the package's own: its tree made under
@@ -2374,7 +2400,7 @@ module lower {
             build.run(build.call("view-release", [self(),])),
             build.run(build.module-call("dom", "remove", [build.field(self(), "view-tree"),])),
         ]);
-        answered("dispatch", ["self", "handler-id", "payload",], [owner-type, Type.num("u32"), Type.named(intern("event-payload")),], Type.unit-type, [
+        answered("dispatch", ["self", "handler-id", "payload",], [owner-type, Type.num("u32"), Type.named(intern("view-event-types.event-payload")),], Type.unit-type, [
             build.run(build.module-call("view-events", "dispatch", [build.name("handler-id"), build.name("payload"),])),
         ]);
         for field in stored {

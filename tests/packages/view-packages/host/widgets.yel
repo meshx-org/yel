@@ -5,7 +5,7 @@ package test:host;
 module ui {
     // what each of them takes (a base: drawn by none)
     @(base) widget Element {
-        on.click: func(click-event);
+        on.click: func(events.click-event);
     }
 
     @(container) widget VStack: Element {}
@@ -34,6 +34,6 @@ module ui {
 
     widget Input: Element {
         value: string;
-        on.input: func(input-change);
+        on.input: func(events.input-change);
     }
 }

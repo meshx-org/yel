@@ -6,7 +6,7 @@
 
 package yel:widgets@0.1.0;
 
-from "yel:ui" include dom;
+from "yel:ui" include content, dom, events, transfers;
 
 // the HTML standard's elements and their attributes, as it has them: a trusted host draws them
 // all; the sandboxed one only yel-protocol's tag specs, with yel-host's allowlist's attributes
@@ -41,15 +41,19 @@ module html {
         translate: string;
         virtualkeyboardpolicy: string;
         writingsuggestions: string;
-        on.click: func(click-event);
-        on.mousedown: func(click-event);
-        on.mouseup: func(click-event);
-        on.keydown: func(key-event);
-        on.keyup: func(key-event);
-        on.input: func(input-change);
-        on.paste: func(clipboard-data);
-        on.focus: func(event-payload);
-        on.blur: func(event-payload);
+        on.click: func(events.click-event);
+        on.mousedown: func(events.click-event);
+        on.mouseup: func(events.click-event);
+        on.keydown: func(events.key-event);
+        on.keyup: func(events.key-event);
+        on.input: func(events.input-change);
+        on.focus: func(events.event-payload);
+        on.blur: func(events.event-payload);
+        accepts: content.accepts;
+        offers: content.offer;
+        on.receive: func(content.receive-event);
+        on.offered: func(option<content.operation>);
+        on.transfer: func(transfers.status);
     }
 
     @(container) widget a: HTMLElement {
