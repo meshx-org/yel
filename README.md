@@ -123,10 +123,15 @@ where `$YEL` is the release directory. Add `-ldl -lrt` on Linux.
 Only a C compiler is needed:
 
 ```sh
-./bootstrap.sh               # the seed, stages 1 to 3, the fixed point, every test (about 1 minute)
+./bootstrap.sh               # the seed, stages 1 to 3, the fixed point, every test
 ./bootstrap.sh --full        # -O2, and the compiler compiling itself under GC stress
 build/yelc2 --version        # the compiler it made
 ```
+
+While working on it, `./bootstrap.sh -Dskip-interp -Dskip-gc-stress -Dskip-incremental test` runs
+what a PR runs on each target, much faster: every test natively, once, and the compiler's tests but
+its incremental check's. `./bootstrap.sh test-language` (or `test-run`, `test-units`, ...: `build/yelc0
+build --help` lists them) runs one suite.
 
 `WASI_SDK=<dir> ./bootstrap.sh` adds the WebAssembly component tests (wasi-sdk 34, wasmtime 49,
 wac). LLVM's `clang` and `opt` on `PATH` enable the bitcode backend's tests.
