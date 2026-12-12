@@ -16,13 +16,21 @@
 //                                    suite's own step)
 //   yelc build -p build update-seed  and, the tests passed, yelc3.c the seed
 //   -Dseed=<yelc>                    what compiles stage 1 (build/yelc0)
-//   -Dc-optimize=-O2                 how cc builds (-O0, for development; flags apart by spaces)
+//   -Dc-optimize=-O2                 how cc builds the tests (-O0, for development; flags apart by
+//                                    spaces)
+//   -Dc-optimize-compiler=-O2        how cc builds the stages and the compiler's tests (-O1: each
+//                                    stage and test is mostly yelc's time, not its C's)
+//   -Dgc-min-mb=<n>                  the heap a stage's compiler and the compiler's tests start
+//                                    from (YEL_GC_MIN_MB; 1024: a compile keeps most of what it
+//                                    makes, and from 4 MiB collected some 600 times, half its time)
 //   -Dfull                           the compiler compiling itself under GC stress too, natively
 //                                    and (WASI_SDK) as wasm: -Dgc-stress=<n> (5000),
 //                                    -Dgc-stress-wasm=<n> (20000) allocations between collections
 //   -Dwasi-sdk=<dir>                 the component tests (WASI_SDK by default; wasmtime runs them)
 //   -Dskip-interp                    not the interpreted runs (yelc run: test-run)
-//   -Dskip-gc-stress                 not each test's second run, under YEL_GC_STRESS=1
+//   -Dskip-gc-stress                 not std's tests again under YEL_GC_STRESS=1 (each of
+//                                    tests/language's and tests/std's runs under it always: a
+//                                    millisecond each)
 //   -Dskip-incremental               not the compiler's incremental-check tests (each checks the
 //                                    whole compiler again and again: the slowest of all)
 //                                    (each skip a part no target changes: CI runs it on one target)
@@ -30,6 +38,7 @@
 //                                    need LLVM's opt: macOS on Intel has no LLVM to install)
 //   -Dshard=<i>/<n>                  of tests/language and tests/std, only the i-th of n parts (1 to
 //                                    n: CI runs the parts on runners of their own)
+//   -Dtest-filter=<text>             of tests/language and tests/std, only those whose path holds it
 
 from "std:build" include build;
 
@@ -41,14 +50,16 @@ main: async func() {
         let version = b.option("version", "What yelc --version says", build.variable("YEL_VERSION", "dev"));
         let writing = b.write-files().named("version");
         let version-file = writing.add-file("version.txt", version + "\n");
-        let optimize = b.option("c-optimize", "How cc builds: -O0 (development), -O2", "-O0");
+        let optimize = b.option("c-optimize", "How cc builds the tests: -O0 (development), -O2", "-O0");
         let flags = optimize.split(" ");
+        let compiler-flags = b.option("c-optimize-compiler", "How cc builds the stages and the compiler's tests: -O1 (development), -O2", "-O1").split(" ");
+        let floor = b.option("gc-min-mb", "The heap (MiB) a stage's compiler and the compiler's tests start from", "1024");
 
-        let c1 = compiled(b, 1, seed, version-file);
-        let yelc1 = linked(b, 1, c1, flags);
-        let c2 = compiled(b, 2, yelc1, version-file);
-        let yelc2 = linked(b, 2, c2, flags);
-        let c3 = compiled(b, 3, yelc2, version-file);
+        let c1 = compiled(b, 1, seed, version-file, floor);
+        let yelc1 = linked(b, 1, c1, compiler-flags);
+        let c2 = compiled(b, 2, yelc1, version-file, floor);
+        let yelc2 = linked(b, 2, c2, compiler-flags);
+        let c3 = compiled(b, 3, yelc2, version-file, floor);
 
         // (the fixed point after the installs, so build/ has stages 2 and 3 to compare where they
         // differ)
@@ -71,14 +82,16 @@ main: async func() {
         b.installed.depend(check);
         b.step("fixed-point", "Check that stage 2's C is stage 3's", [check,]);
 
-        tests(b, flags, c3);
+        tests(b, flags, compiler-flags, floor, c3);
     });
 }
 
 // stage n's C: the compiler compiled by yelc, version (a file the build writes) embedded as its
-// version.txt (through sh: --embed takes name=path, one argument, and the path is the build's)
-compiled: func(b: build.builder, n: s64, yelc: build.place, version: build.generated) -> build.generated {
+// version.txt (through sh: --embed takes name=path, one argument, and the path is the build's),
+// its heap from floor MiB (the same C, sooner)
+compiled: func(b: build.builder, n: s64, yelc: build.place, version: build.generated, floor: string) -> build.generated {
     let compiling = b.command(["sh", "-c", "exec \"$0\" compiler \"$2\" --embed \"version.txt=$1\"", yelc,]).named("stage {n}");
+    compiling.set-environment("YEL_GC_MIN_MB", floor);
     compiling.add-argument(version);
     let c = compiling.output-file("yelc{n}.c");
     for read in ["compiler", "runtime/prelude.yel", "runtime/std",] { compiling.input(read); }
@@ -114,12 +127,18 @@ resource Tests {
     b: build.builder,
     yelc: string,
     flags: list<string>,
+    // how the compiler's tests build and the heap they start from (-Dc-optimize-compiler,
+    // -Dgc-min-mb: each checks the whole compiler, as a stage does)
+    compiler-flags: list<string>,
+    floor: string,
+    // of tests/language and tests/std, those whose path holds it ("": every one; -Dtest-filter)
+    filter: string,
     all: build.step,
     // the runs of tests/host (natively, as a component, as a bitcode one): each after the one
     // before, since they share their files (build/fs-test-*)
     hosts: list<build.step>,
-    // what runs: the interpreted runs (yelc run), the runs under YEL_GC_STRESS=1, the compiler's
-    // incremental-check tests (-Dskip-interp, -Dskip-gc-stress, -Dskip-incremental)
+    // what runs: the interpreted runs (yelc run), std's tests' runs under YEL_GC_STRESS=1, the
+    // compiler's incremental-check tests (-Dskip-interp, -Dskip-gc-stress, -Dskip-incremental)
     interp: bool,
     gc-stress: bool,
     incremental: bool,
@@ -128,19 +147,20 @@ resource Tests {
     parts: s64,
 }
 
-tests: func(b: build.builder, flags: list<string>, c3: build.generated) {
+tests: func(b: build.builder, flags: list<string>, compiler-flags: list<string>, floor: string, c3: build.generated) {
     let full = b.option("full", "The compiler compiling itself under GC stress too", "false") == "true";
     let stress = b.option("gc-stress", "Allocations between collections, the compiler compiling itself (-Dfull)", "5000");
     let stress-wasm = b.option("gc-stress-wasm", "Allocations between collections, the compiler as wasm compiling itself (-Dfull)", "20000");
     let sdk = b.option("wasi-sdk", "The WASI SDK's directory, for the component tests", build.variable("WASI_SDK", ""));
     let skipped = { name: string, what: string -> b.option("skip-{name}", "Not {what}", "false") == "true" };
     let interp = !skipped("interp", "the interpreted runs (yelc run)");
-    let gc-stress = !skipped("gc-stress", "the runs under YEL_GC_STRESS=1");
+    let gc-stress = !skipped("gc-stress", "std's tests again under YEL_GC_STRESS=1");
     let incremental = !skipped("incremental", "the compiler's incremental-check tests");
     let bitcode-tested = !skipped("bitcode", "the bitcode backend's tests (else where clang is)");
     let (part, parts) = shard(b.option("shard", "Of tests/language and tests/std, only the i-th of n parts (<i>/<n>)", ""));
     let all = b.step("test", "Every test", [b.installed,]);
-    let t: Tests = { b: b, yelc: "build/yelc2", flags: flags, all: all, hosts: [], interp: interp, gc-stress: gc-stress, incremental: incremental, part: part, parts: parts, };
+    let filter = b.option("test-filter", "Of tests/language and tests/std, only those whose path holds it", "");
+    let t: Tests = { b: b, yelc: "build/yelc2", flags: flags, compiler-flags: compiler-flags, floor: floor, filter: filter, all: all, hosts: [], interp: interp, gc-stress: gc-stress, incremental: incremental, part: part, parts: parts, };
 
     language(t);
     programs(t);
@@ -187,7 +207,7 @@ programs: func(t: Tests) {
         let name = entry.substring(0, entry.len() - 1);
         if !names.contains("{name}.out") { continue; }
         let program = artifact(t, b.executable(name, "tests/packages/" + name));
-        for stressed in stress-runs(t) {
+        for stressed in [false, true,] {
             let running = b.run-artifact(program).named(if stressed { "test {name} (YEL_GC_STRESS=1)" } else { "test {name}" });
             if stressed { running.set-environment("YEL_GC_STRESS", "1"); }
             running.expect-output("tests/packages/{name}.out");
@@ -239,6 +259,7 @@ packages: func(t: Tests) {
     // module <name>-tests, and the runner runs the tests whose names hold what it is given); the
     // incremental check's (it checks the whole compiler again and again) but with -Dskip-incremental
     let compiler = artifact(t, b.test("compiler", "compiler"));
+    compiler.c-flags(t.compiler-flags);
     for entry in b.entries("compiler") {
         if !entry.ends-with(".test.yel") { continue; }
         let name = entry.substring(0, entry.len() - 9);
@@ -248,6 +269,7 @@ packages: func(t: Tests) {
         }
         let running = b.run-artifact(compiler).named("compiler {name}");
         running.add-argument("{name}-tests.");
+        running.set-environment("YEL_GC_MIN_MB", t.floor);
         steps.push(running);
     }
     suite(t, "test-units", "std's tests and the compiler's", steps);
@@ -273,15 +295,13 @@ language: func(t: Tests) {
     for index in 0..tests.len() {
         if index % t.parts != t.part { continue; }
         let test = tests[index];
+        if !test.contains(t.filter) { continue; }
         let name = test.substring(6, test.len() - 4);
         for backend in if t.interp { ["native", "interp",] } else { ["native",] } {
             let running = after(t, b.run-artifact(runner).named("{name} ({backend})"));
             for one in [t.yelc, backend, test,] { running.add-argument(one); }
             let _ = running.output-dir("out");
-            if backend == "native" {
-                if !t.gc-stress { running.add-argument("--no-gc-stress"); }
-                for one in cc { running.add-argument(one); }
-            }
+            if backend == "native" { for one in cc { running.add-argument(one); } }
             for one in [test, t.yelc, "runtime/prelude.yel", "runtime/std",] { running.input(one); }
             // (the packages a test includes: only modules' tests include any)
             if test.starts-with("tests/language/modules/") { running.input("tests/packages"); }
@@ -519,6 +539,7 @@ incremental-tests: func(t: Tests, compiler: build.artifact) -> list<build.step> 
         let name = "incremental-tests.{one}";
         let running = t.b.run-artifact(compiler).named("compiler {name}");
         running.add-argument(name);
+        running.set-environment("YEL_GC_MIN_MB", t.floor);
         running.expect-output(writing.add-file("{one}.out", "ok   {name}\n1 test, 0 failed\n"));
         steps.push(running);
     }
@@ -535,7 +556,8 @@ shard: func(given: string) -> tuple<s64, s64> {
     (part - 1, parts)
 }
 
-// a test's runs: as it is, and again under YEL_GC_STRESS=1 (but with -Dskip-gc-stress)
+// std's tests' runs: as they are, and again under YEL_GC_STRESS=1 (but with -Dskip-gc-stress: they
+// make much more than a test program does, and the language's tests run under it everywhere)
 stress-runs: func(t: Tests) -> list<bool> {
     if t.gc-stress { [false, true,] } else { [false,] }
 }

@@ -129,10 +129,15 @@ build/yelc2 --version        # the compiler it made
 ```
 
 While working on it, `./bootstrap.sh -Dskip-interp -Dskip-gc-stress -Dskip-incremental test` runs
-what a PR runs on each target, much faster: every test natively, once, and the compiler's tests but
-its incremental check's. `./bootstrap.sh test-language` (or `test-run`, `test-units`, ...: `build/yelc0
-build --help` lists them) runs one suite, and `-Dshard=<i>/<n>` only every n-th of `tests/language`
-and `tests/std`.
+what a PR runs on each target, much faster: every test natively, and the compiler's tests but its
+incremental check's. `./bootstrap.sh test-language` (or `test-run`, `test-units`, ...: `build/yelc0
+build --help` lists them) runs one suite, `-Dtest-filter=<text>` only the tests of `tests/language`
+and `tests/std` whose path holds it, and `-Dshard=<i>/<n>` only every n-th of them.
+
+A quick build compiles each test's C at `-O0` but the compilers at `-O1` and the runtime at `-O2`
+(`OPT`, `COMPILER_OPT`, `RUNTIME_OPT`), and starts each stage's heap at 1 GiB
+(`-Dgc-min-mb`): a test's cost is its compile, and an unoptimized compiler on an unoptimized
+collector took about three times as long, for the same C.
 
 `WASI_SDK=<dir> ./bootstrap.sh` adds the WebAssembly component tests (wasi-sdk 34, wasmtime 49,
 wac). LLVM's `clang` and `opt` on `PATH` enable the bitcode backend's tests.
