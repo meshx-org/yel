@@ -460,9 +460,9 @@ module packages {
         for request in reading.scope.requests { wait include(prog, root, reading.scope, request); }
     }
 
-    // the runner as a program: main runs each test the arguments name (all, for none) in a child
-    // process of its own (std:testing's runner, on std:process), its snapshots loaded and written
-    // once it passed (in the child, as all its I/O), each told, then the count
+    // the runner as a program: main runs each test the arguments name (all, for none) in a process
+    // of its own (std:testing's runner: the program started again for that one test), its
+    // snapshots loaded and written once it passed (there, as all its I/O), each told, then the count
     process-runner: func(tests: list<Func>, names: list<string>) -> list<string> {
         let lines: list<string> = [
             "// yelc test's runner of the package's tests",
@@ -478,10 +478,9 @@ module packages {
             let named = names[index];
             lines.push("    if runner.chosen(arguments, \"{named}\") \{");
             lines.push("        ran += 1;");
-            lines.push("        let child = runner.start();");
+            lines.push("        let child = runner.start(arguments, \"{named}\");");
             lines.push("        if child <= 0 \{");
-            // (its snapshots read in the child: the runner itself does no I/O on libuv's threads, so
-            // it forks with none, which a system's frameworks need of a child: macOS's)
+            // (its snapshots read where it runs: the process started for it)
             lines.push("            wait runner.prepare(\"{named}\", \"{snapshot-file(tests[index])}\");");
             lines.push("            {if tests[index].is-async { "wait " } else { "" }}{named}();");
             lines.push("            wait runner.save();");
@@ -490,7 +489,7 @@ module packages {
             lines.push("        if !runner.report(\"{named}\", child) \{ failed += 1; \}");
             lines.push("    \}");
         }
-        lines.push("    runner.summary(ran, failed)");
+        lines.push("    runner.summary(arguments, ran, failed)");
         lines.push("\}");
         lines.push("");
         lines
