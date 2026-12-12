@@ -26,6 +26,8 @@
 //   -Dskip-incremental               not the compiler's incremental-check tests (each checks the
 //                                    whole compiler again and again: the slowest of all)
 //                                    (each skip a part no target changes: CI runs it on one target)
+//   -Dshard=<i>/<n>                  of tests/language and tests/std, only the i-th of n parts (1 to
+//                                    n: CI runs the parts on runners of their own)
 
 from "std:build" include build;
 
@@ -119,6 +121,9 @@ resource Tests {
     interp: bool,
     gc-stress: bool,
     incremental: bool,
+    // of tests/language and tests/std, the part these are (0 to parts - 1; -Dshard=<i>/<n>)
+    part: s64,
+    parts: s64,
 }
 
 tests: func(b: build.builder, flags: list<string>, c3: build.generated) {
@@ -130,8 +135,9 @@ tests: func(b: build.builder, flags: list<string>, c3: build.generated) {
     let interp = !skipped("interp", "the interpreted runs (yelc run)");
     let gc-stress = !skipped("gc-stress", "the runs under YEL_GC_STRESS=1");
     let incremental = !skipped("incremental", "the compiler's incremental-check tests");
+    let (part, parts) = shard(b.option("shard", "Of tests/language and tests/std, only the i-th of n parts (<i>/<n>)", ""));
     let all = b.step("test", "Every test", [b.installed,]);
-    let t: Tests = { b: b, yelc: "build/yelc2", flags: flags, all: all, hosts: [], interp: interp, gc-stress: gc-stress, incremental: incremental, };
+    let t: Tests = { b: b, yelc: "build/yelc2", flags: flags, all: all, hosts: [], interp: interp, gc-stress: gc-stress, incremental: incremental, part: part, parts: parts, };
 
     language(t);
     programs(t);
@@ -233,7 +239,10 @@ packages: func(t: Tests) {
     for entry in b.entries("compiler") {
         if !entry.ends-with(".test.yel") { continue; }
         let name = entry.substring(0, entry.len() - 9);
-        if name == "incremental" && !t.incremental { continue; }
+        if name == "incremental" {
+            if t.incremental { for one in incremental-tests(t, compiler) { steps.push(one); } }
+            continue;
+        }
         let running = b.run-artifact(compiler).named("compiler {name}");
         running.add-argument("{name}-tests.");
         steps.push(running);
@@ -258,7 +267,9 @@ language: func(t: Tests) {
     for one in b.system-libraries() { cc.push(one); }
     let tests = tests-in(b, "tests/language");
     for one in tests-in(b, "tests/std") { tests.push(one); }
-    for test in tests {
+    for index in 0..tests.len() {
+        if index % t.parts != t.part { continue; }
+        let test = tests[index];
         let name = test.substring(6, test.len() - 4);
         for backend in if t.interp { ["native", "interp",] } else { ["native",] } {
             let running = after(t, b.run-artifact(runner).named("{name} ({backend})"));
@@ -493,6 +504,32 @@ artifact: func(t: Tests, made: build.artifact) -> build.artifact {
     made.c-flags(t.flags);
     made.compile.depend(t.b.installed);
     made
+}
+
+// the incremental check's tests, each a step of its own (alone they take longer than every other test
+// together, body-edits the most): each must tell that it ran and passed, so a test renamed or gone
+// fails here rather than running none
+incremental-tests: func(t: Tests, compiler: build.artifact) -> list<build.step> {
+    let writing = t.b.write-files().named("incremental tests' output");
+    let steps: list<build.step> = [];
+    for one in ["body-edits", "signature-edit",] {
+        let name = "incremental-tests.{one}";
+        let running = t.b.run-artifact(compiler).named("compiler {name}");
+        running.add-argument(name);
+        running.expect-output(writing.add-file("{one}.out", "ok   {name}\n1 test, 0 failed\n"));
+        steps.push(running);
+    }
+    steps
+}
+
+// -Dshard=<i>/<n>: the part (from 0) and how many (none given: the one part, 0 of 1)
+shard: func(given: string) -> tuple<s64, s64> {
+    if given == "" { return (0, 1); }
+    let at = given.find("/").unwrap-or(-1);
+    let part = number.parse-int(given.substring(0, if at < 0 { 0 } else { at })).unwrap-or(0);
+    let parts = number.parse-int(given.substring(at + 1, given.len())).unwrap-or(0);
+    if at < 0 || parts < 1 || part < 1 || part > parts { panic("-Dshard is <i>/<n>, 1 <= i <= n: not {given}"); }
+    (part - 1, parts)
 }
 
 // a test's runs: as it is, and again under YEL_GC_STRESS=1 (but with -Dskip-gc-stress)
