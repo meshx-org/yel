@@ -18,11 +18,22 @@ name: Test
 # Homebrew builds no bottles for Intel macOS since September 2026 and LLVM publishes no binaries
 # for it, so installing LLVM there built it from source, past the job's 45 minutes. The bitcode
 # backend's x64 ABI is linux-x64's, and its macOS tests darwin-arm64's.
+#
+# Every job starts from the stages a push to main last built for its target (actions/cache: build/
+# and .yel-cache, saved after the stages and before any test): std:build keys each step by what goes
+# into it, so the stages from an earlier commit are made again only where that changed, and a PR
+# that leaves the compiler, the runtime and the seed alone builds none of them. Only main saves
+# (PRs read main's caches, not each other's). A run by hand with cold set builds from the seed.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      cold:
+        description: Build the stages from the seed, not from main's cache
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,13 +74,36 @@ jobs:
         run: |
           brew install llvm
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-      - name: bootstrap and test
+      # (main's stages; see the top)
+      - name: restore the stages
+        id: stages
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build
+            .yel-cache
+          key: stages-v1-${{ matrix.target }}-${{ hashFiles('seed/**', 'compiler/**', 'runtime/**', 'bootstrap.sh', 'build.yel') }}
+          restore-keys: stages-v1-${{ matrix.target }}-
+      - name: bootstrap
+        shell: bash
+        run: ./bootstrap.sh install 2>&1 | tee bootstrap.log
+      # (before any test, so no test's output is in it)
+      - name: save the stages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build
+            .yel-cache
+          key: ${{ steps.stages.outputs.cache-primary-key }}
+      - name: test
         shell: bash
         env:
           SKIP: ${{ github.event_name == 'pull_request' && '-Dskip-interp -Dskip-gc-stress -Dskip-incremental' || '' }}
           NO_LLVM: ${{ matrix.target == 'darwin-x64' && '-Dskip-bitcode' || '' }}
         # (SKIP and NO_LLVM unquoted: an option a word)
-        run: ./bootstrap.sh $SKIP $NO_LLVM test 2>&1 | tee bootstrap.log
+        run: ./bootstrap.sh $SKIP $NO_LLVM test 2>&1 | tee -a bootstrap.log
       - name: summary
         if: always()
         shell: bash
@@ -133,12 +167,35 @@ jobs:
           curl -sSfL https://github.com/bytecodealliance/wac/releases/download/v0.11.0/wac-cli-x86_64-unknown-linux-musl -o "$HOME/.local/bin/wac" --create-dirs
           chmod +x "$HOME/.local/bin/wac"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: bootstrap --full, with the components
+      # (main's stages; see the top)
+      - name: restore the stages
+        id: stages
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build
+            .yel-cache
+          key: stages-v1-full-linux-x64-${{ hashFiles('seed/**', 'compiler/**', 'runtime/**', 'bootstrap.sh', 'build.yel') }}
+          restore-keys: stages-v1-full-linux-x64-
+      - name: bootstrap --full
+        shell: bash
+        run: ./bootstrap.sh --full install 2>&1 | tee bootstrap.log
+      # (before any test, so no test's output is in it)
+      - name: save the stages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build
+            .yel-cache
+          key: ${{ steps.stages.outputs.cache-primary-key }}
+      - name: test --full, with the components
         shell: bash
         env:
           SKIP: ${{ github.event_name == 'pull_request' && '-Dskip-interp -Dskip-gc-stress -Dskip-incremental' || '' }}
         # (SKIP unquoted: an option a word)
-        run: ./bootstrap.sh --full $SKIP test 2>&1 | tee bootstrap.log
+        run: ./bootstrap.sh --full $SKIP test 2>&1 | tee -a bootstrap.log
       - name: summary
         if: always()
         shell: bash
@@ -180,6 +237,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # (main's stages for linux-x64, the bootstrap job's; see the top)
+      - name: restore the stages
+        id: stages
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build
+            .yel-cache
+          key: stages-v1-linux-x64-${{ hashFiles('seed/**', 'compiler/**', 'runtime/**', 'bootstrap.sh', 'build.yel') }}
+          restore-keys: stages-v1-linux-x64-
       - name: bootstrap and test
         shell: bash
         env:
