@@ -118,7 +118,8 @@ module build {
         // it failed (or what it depends on did)
         task: option<future<()>>,
         failed: bool,
-        // how long its work took (milliseconds), once done
+        // how long its programs ran (milliseconds), once done: not its waits for one of -j's places
+        // or for a file operation, nor what it read and wrote itself
         took: s64,
         // a run's or a command's environment's variables more, what it must print and the code it
         // must end with (neither asked: 0)
@@ -549,9 +550,7 @@ module build {
         }
         if s.kind == "group" { return; }
         b.performed += 1;
-        let began = async.now-ms();
         let worked = wait work(b, s);
-        s.took = async.now-ms() - began;
         if !worked {
             s.failed = true;
             b.failures += 1;
@@ -562,7 +561,7 @@ module build {
     @(private) work: async func(b: builder, s: step) -> bool {
         if s.kind == "compile" {
             match s.artifact {
-                some(a) => wait compile(b, a),
+                some(a) => wait compile(b, s, a),
                 none => true,
             }
         } else if s.kind == "run" || s.kind == "command" {
@@ -571,15 +570,15 @@ module build {
             wait wrote(b, s)
         } else if s.kind == "install" {
             match s.artifact {
-                some(a) => wait installed(b, a),
+                some(a) => wait installed(b, s, a),
                 none => true,
             }
         } else if s.kind == "install-file" && s.arguments.len() > 0 {
             let to = path(b, b.prefix + "/" + s.to);
             // (a program replaced, not written over: macOS ends one whose signed file changed)
-            if s.executable && !wait ran(b, "rm", ["-f", to,]) { return false; }
+            if s.executable && !wait ran(b, s, "rm", ["-f", to,]) { return false; }
             if !wait copied(b, located(b, s.arguments[0]), to) { return false; }
-            !s.executable || wait ran(b, "chmod", ["+x", to,])
+            !s.executable || wait ran(b, s, "chmod", ["+x", to,])
         } else {
             true
         }
@@ -721,7 +720,7 @@ module build {
     // ---- making an artifact
 
     // an artifact made: in .yel-cache, by its key; made again only where none of that key is
-    @(private) compile: async func(b: builder, a: artifact) -> bool {
+    @(private) compile: async func(b: builder, s: step, a: artifact) -> bool {
         let key = wait artifact-key(b, a);
         let dir = path(b, ".yel-cache/o/{hex(key)}");
         let made = dir + "/" + (if a.kind == "component" { "{a.name}.wasm" } else { a.name });
@@ -759,7 +758,7 @@ module build {
             some(given) => located(b, given),
             none => b.yelc,
         };
-        if !wait ran(b, yelc, arguments) { return false; }
+        if !wait ran(b, s, yelc, arguments) { return false; }
         if a.kind == "component" {
             let sdk = b.wasi-sdk;
             if sdk == "" {
@@ -768,7 +767,7 @@ module build {
             }
             let clang = sdk + "/bin/clang";
             let level = c-level(a.optimize);
-            let runtime = wait wasm-runtime(b, clang, level, bitcode);
+            let runtime = wait wasm-runtime(b, s, clang, level, bitcode);
             if runtime == "" { return false; }
             let flags = ["--target=wasm32-wasip2", level, "-mexec-model=reactor", "-Wl,-z,stack-size=1048576",];
             // (C: the runtime's header; bitcode: its target yelc's, the triple given)
@@ -776,26 +775,26 @@ module build {
             flags.push("-Wl,--component-type,{dir}/{a.name}-wit");
             if a.wasm-opt.len() == 0 {
                 for one in ["-o", made, c, runtime, "-lm",] { flags.push(one); }
-                return wait ran(b, clang, flags);
+                return wait ran(b, s, clang, flags);
             }
             // (the core module, its component type in it, optimized, then made a component)
             let core = "{dir}/{a.name}.core.wasm";
             let optimized = "{dir}/{a.name}.opt.wasm";
             for one in ["-Wl,--skip-wit-component", "-o", core, c, runtime, "-lm",] { flags.push(one); }
-            if !wait ran(b, clang, flags) { return false; }
+            if !wait ran(b, s, clang, flags) { return false; }
             let optimizing = a.wasm-opt.slice(0, a.wasm-opt.len());
             for one in [core, "-o", optimized,] { optimizing.push(one); }
-            if !wait ran(b, "wasm-opt", optimizing) { return false; }
+            if !wait ran(b, s, "wasm-opt", optimizing) { return false; }
             // (its own WIT, which the linker embeds only where it makes the component itself)
             let embedded = "{dir}/{a.name}.embedded.wasm";
             // (std:time reads the time zone: wasi:clocks' timezone, still @unstable in WASI)
-            if !wait ran(b, "wasm-tools", ["component", "embed", "--features", "clocks-timezone", "{dir}/{a.name}-wit", optimized, "-o", embedded,]) { return false; }
-            wait ran(b, "wasm-tools", ["component", "new", embedded, "-o", made,])
+            if !wait ran(b, s, "wasm-tools", ["component", "embed", "--features", "clocks-timezone", "{dir}/{a.name}-wit", optimized, "-o", embedded,]) { return false; }
+            wait ran(b, s, "wasm-tools", ["component", "new", embedded, "-o", made,])
         } else {
             let flags = a.flags.slice(0, a.flags.len());
             for one in ["-w", "-I" + b.home + "/runtime", "-I" + b.home + "/runtime/libuv/include", "-o", made, c, b.home + "/build/yel.o", b.home + "/build/libuv.a",] { flags.push(one); }
             for one in system-libraries(b) { flags.push(one); }
-            wait ran(b, b.cc, flags)
+            wait ran(b, s, b.cc, flags)
         }
     }
 
@@ -807,12 +806,12 @@ module build {
 
     // the runtime compiled for wasm at level (as an object, or as bitcode for a bitcode build),
     // once for every component (by its source's key): its file ("": not made)
-    @(private) wasm-runtime: async func(b: builder, clang: string, level: string, bitcode: bool) -> string {
+    @(private) wasm-runtime: async func(b: builder, s: step, clang: string, level: string, bitcode: bool) -> string {
         let kind = "{level}{if bitcode { " bitcode" } else { "" }}";
         match b.wasm-runtimes.get(kind) {
             some(making) => { wait making; }
             none => {
-                let making = start wasm-runtime-made(b, clang, level, bitcode, kind);
+                let making = start wasm-runtime-made(b, s, clang, level, bitcode, kind);
                 b.wasm-runtimes.set(kind, making);
                 wait making;
             }
@@ -820,7 +819,8 @@ module build {
         b.wasm-objects.get(kind).unwrap-or("")
     }
 
-    @(private) wasm-runtime-made: async func(b: builder, clang: string, level: string, bitcode: bool, kind: string) {
+    // (s: the step that asked first, whose time its compiling is)
+    @(private) wasm-runtime-made: async func(b: builder, s: step, clang: string, level: string, bitcode: bool, kind: string) {
         let dir = path(b, ".yel-cache/wasm/{hex(mixed(b.toolchain, kind))}");
         let object = dir + (if bitcode { "/yel.bc" } else { "/yel.o" });
         if !wait exists(object) {
@@ -828,24 +828,24 @@ module build {
             let flags = ["--target=wasm32-wasip2", level, "-DY_HOSTED", "-I" + b.home + "/runtime", "-c",];
             if bitcode { flags.push("-emit-llvm"); }
             for one in ["-o", object, b.home + "/runtime/yel.c",] { flags.push(one); }
-            if !wait ran(b, clang, flags) { return; }
+            if !wait ran(b, s, clang, flags) { return; }
         }
         b.wasm-objects.set(kind, object);
     }
 
     // an installed artifact: in the prefix (a component as <name>.wasm and its WIT, an executable as
     // bin/<name>), told where
-    @(private) installed: async func(b: builder, a: artifact) -> bool {
+    @(private) installed: async func(b: builder, s: step, a: artifact) -> bool {
         if a.made == "" { return false; }
         let to = if a.kind == "component" { path(b, "{b.prefix}/{a.name}.wasm") } else { path(b, "{b.prefix}/bin/{a.name}") };
         wait make-dirs(dir-name(to));
-        if a.kind != "component" && !wait ran(b, "rm", ["-f", to,]) { return false; }
+        if a.kind != "component" && !wait ran(b, s, "rm", ["-f", to,]) { return false; }
         match wait read(a.made) {
             some(bytes) => {
                 forget(b, to);
                 wait write(to, bytes);
                 // (an executable as one: its bits kept)
-                if a.kind != "component" && !wait ran(b, "chmod", ["+x", to,]) { return false; }
+                if a.kind != "component" && !wait ran(b, s, "chmod", ["+x", to,]) { return false; }
                 print("build: installed {to}\n");
                 // (a component's WIT beside it, <name>-wit: its world, its exports' interfaces, what
                 // a transpile reads them from)
@@ -920,9 +920,10 @@ module build {
 
     // ---- what the steps do
 
-    // a program run with arguments: whether it ended well (else told, and the build failed)
-    @(private) ran: async func(b: builder, command: string, arguments: list<string>) -> bool {
-        wait ran-as(b, "", command, arguments, [], "", some(0))
+    // a program run with arguments, for step s: whether it ended well (else told, and the build
+    // failed)
+    @(private) ran: async func(b: builder, s: step, command: string, arguments: list<string>) -> bool {
+        wait ran-as(b, s, "", command, arguments, [], "", some(0))
     }
 
     // what a run or a command step runs, with its environment, printing to printed ("": as the
@@ -935,19 +936,22 @@ module build {
                 none => some(0),
             },
         };
-        wait ran-as(b, s.name, command, arguments, s.environment, printed, exit)
+        wait ran-as(b, s, s.name, command, arguments, s.environment, printed, exit)
     }
 
-    // a program run once one of -j's places is free (else the task waits, woken as one ends):
-    // whether it ended with exit (none: however it ends), else told as label's
-    @(private) ran-as: async func(b: builder, label: string, command: string, arguments: list<string>, environment: list<tuple<string, string>>, printed: string, exit: option<s64>) -> bool {
+    // a program run for step s once one of -j's places is free (else the task waits, woken as one
+    // ends), how long it ran added to s's took: whether it ended with exit (none: however it ends),
+    // else told as label's
+    @(private) ran-as: async func(b: builder, s: step, label: string, command: string, arguments: list<string>, environment: list<tuple<string, string>>, printed: string, exit: option<s64>) -> bool {
         loop {
             if b.running < b.jobs { break; }
             b.waiting.push(async.current-task());
             wait async.park();
         }
         b.running += 1;
+        let began = async.now-ms();
         let outcome = wait process.run-async(command, arguments, "", environment, printed);
+        s.took += async.now-ms() - began;
         b.running -= 1;
         if b.waiting.len() > 0 {
             let next = b.waiting[0];
