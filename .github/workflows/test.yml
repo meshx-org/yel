@@ -4,6 +4,19 @@ name: Test
 # the runtime are built for the system they run on): the seed, stages 1 to 3, the fixed point and
 # every test. Then once more on linux-x64 as a release builds it (--full: -O2, and the compiler
 # compiling itself under GC stress), with the WASI 0.3 component tests (wasi-sdk, wasmtime, wac).
+#
+# A PR's run divides the work between runners, as Zig's CI does, rather than dropping any of it.
+# Each target's job and the full job skip what no target changes (-Dskip-interp: the interpreted
+# runs; -Dskip-gc-stress: each test's second run, under YEL_GC_STRESS=1; -Dskip-incremental: the
+# compiler's incremental-check tests, the slowest), and the "once" jobs run it on linux-x64:
+# tests/language and tests/std in three parts (-Dshard), and the units and packages. The compiler
+# compiling itself under GC stress collects a tenth as often. A push to main runs everything in
+# every target's job, at the full stress.
+#
+# darwin-x64 runs on a push to main, not on a PR, and without the bitcode tests (-Dskip-bitcode):
+# Homebrew builds no bottles for Intel macOS since September 2026 and LLVM publishes no binaries
+# for it, so installing LLVM there built it from source, past the job's 45 minutes. The bitcode
+# backend's x64 ABI is linux-x64's, and its macOS tests darwin-arm64's.
 on:
   push:
     branches: [main]
@@ -20,20 +33,13 @@ concurrency:
 jobs:
   bootstrap:
     name: bootstrap ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","darwin-x64":"macos-15-intel"}')[matrix.target] }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-          - target: darwin-arm64
-            runner: macos-15
-          - target: darwin-x64
-            runner: macos-15-intel
+        # (darwin-x64 not on a PR)
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["linux-x64","linux-arm64","darwin-arm64"]' || '["linux-x64","linux-arm64","darwin-arm64","darwin-x64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,19 +53,28 @@ jobs:
           sudo ./llvm.sh 22
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
       - name: install LLVM (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.target != 'darwin-x64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
         run: |
           brew install llvm
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
       - name: bootstrap and test
         shell: bash
-        run: ./bootstrap.sh 2>&1 | tee bootstrap.log
+        env:
+          SKIP: ${{ github.event_name == 'pull_request' && '-Dskip-interp -Dskip-gc-stress -Dskip-incremental' || '' }}
+          NO_LLVM: ${{ matrix.target == 'darwin-x64' && '-Dskip-bitcode' || '' }}
+        # (SKIP and NO_LLVM unquoted: an option a word)
+        run: ./bootstrap.sh $SKIP $NO_LLVM test 2>&1 | tee bootstrap.log
       - name: summary
         if: always()
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           {
-            echo "## bootstrap ${{ matrix.target }}"
+            echo "## bootstrap $TARGET"
             echo
             grep -E '^(build: [0-9]+ steps ran|fixed point|no fixed point)' bootstrap.log | sed 's/$/  /' || true
             echo
@@ -83,6 +98,9 @@ jobs:
     timeout-minutes: 60
     env:
       WASI_SDK: /opt/wasi-sdk
+      # (allocations between collections, the compiler compiling itself: a PR's a tenth as many)
+      GC_STRESS: ${{ github.event_name == 'pull_request' && '50000' || '5000' }}
+      GC_STRESS_WASM: ${{ github.event_name == 'pull_request' && '200000' || '20000' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,7 +132,10 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: bootstrap --full, with the components
         shell: bash
-        run: ./bootstrap.sh --full 2>&1 | tee bootstrap.log
+        env:
+          SKIP: ${{ github.event_name == 'pull_request' && '-Dskip-interp -Dskip-gc-stress -Dskip-incremental' || '' }}
+        # (SKIP unquoted: an option a word)
+        run: ./bootstrap.sh --full $SKIP test 2>&1 | tee bootstrap.log
       - name: summary
         if: always()
         shell: bash
@@ -129,4 +150,60 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bootstrap-full
+          path: bootstrap.log
+
+  # a PR's share of what no target changes, each part on a runner of its own (a push to main runs it
+  # in each target's job): tests/language and tests/std in three parts, each test natively, under GC
+  # stress and interpreted; and the units and packages (std's tests under GC stress, the compiler's
+  # incremental checks). No LLVM: none of these steps is the bitcode backend's
+  once:
+    if: github.event_name == 'pull_request'
+    name: once ${{ matrix.part }} (linux-x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: language 1/3
+            steps: -Dshard=1/3 test-language test-run
+          - part: language 2/3
+            steps: -Dshard=2/3 test-language test-run
+          - part: language 3/3
+            steps: -Dshard=3/3 test-language test-run
+          - part: units and packages
+            steps: test-units test-packages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: bootstrap and test
+        shell: bash
+        env:
+          STEPS: ${{ matrix.steps }}
+        # (STEPS unquoted: a step or an option a word)
+        run: ./bootstrap.sh $STEPS 2>&1 | tee bootstrap.log
+      - name: summary
+        if: always()
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          {
+            echo "## once: $PART (linux-x64)"
+            echo
+            grep -E '^(build: [0-9]+ steps ran|fixed point|no fixed point)' bootstrap.log | sed 's/$/  /' || true
+            echo
+            echo '<details><summary>failures</summary>'
+            echo
+            echo '```'
+            grep -E 'FAIL|failed|error:' bootstrap.log | head -50 || true
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: upload log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bootstrap-once-${{ strategy.job-index }}
           path: bootstrap.log

@@ -1,6 +1,6 @@
 // A test of tests/language or tests/std, as build.yel runs each, on one backend:
 //
-//   runner <yelc> native <test.yel> <out-dir> <cc> [flags...] -- [libraries...]
+//   runner <yelc> native <test.yel> <out-dir> [--no-gc-stress] <cc> [flags...] -- [libraries...]
 //   runner <yelc> interp <test.yel> <out-dir>
 //
 // A test starts with its header, between two // --- lines:
@@ -18,11 +18,12 @@
 //   // ---
 //
 // A test passes where it ends as its exit says and, with a <test>.out beside it, writes that
-// (standard output and error together); natively it runs twice, the second time with a collection before every
-// allocation (YEL_GC_STRESS=1). A negative test passes where yelc reports each error the header
-// names and no other (past one, yelc's last line counts them, which is not one more); only natively,
-// since some errors are the IR's analyses', which the interpreter does not run. Nothing is told
-// where all is so; else what was wanted and what was got, and the exit is 1.
+// (standard output and error together); natively it runs twice, the second time with a collection
+// before every allocation (YEL_GC_STRESS=1), but once with --no-gc-stress. A negative test passes
+// where yelc reports each error the header names and no other (past one, yelc's last line counts
+// them, which is not one more); only natively, since some errors are the IR's analyses', which the
+// interpreter does not run. Nothing is told where all is so; else what was wanted and what was got,
+// and the exit is 1.
 
 from "std:cli" include environment, exit;
 from "std:filesystem" include types, preopens;
@@ -41,7 +42,7 @@ resource Header {
 main: async func() {
     let given: list<string> = environment.get-arguments();
     if given.len() < 5 {
-        eprint("runner <yelc> native|interp <test.yel> <out-dir> [<cc> [flags...] -- [libraries...]]\n");
+        eprint("runner <yelc> native|interp <test.yel> <out-dir> [[--no-gc-stress] <cc> [flags...] -- [libraries...]]\n");
         exit.exit(err(()));
     }
     let (yelc, backend, test, out) = (given[1], given[2], given[3], given[4]);
@@ -67,6 +68,8 @@ main: async func() {
     if backend != "native" { failed("{test}: no backend {backend}"); }
     // cc: what comes before -- its flags, after it the libraries, the C between
     let rest = given.slice(5, given.len());
+    let stressed = rest.len() == 0 || rest[0] != "--no-gc-stress";
+    if !stressed { rest = rest.slice(1, rest.len()); }
     let split = rest.index-of("--");
     if rest.len() == 0 || split < 0 { failed("runner: native wants <cc> [flags...] -- [libraries...]"); }
     let translated = out + "/" + name + ".c";
@@ -78,7 +81,7 @@ main: async func() {
     for one in rest.slice(split + 1, rest.len()) { linking.push(one); }
     command(test, "linked", linking, out + "/" + name + ".link");
     wait ran(test, "run", [executable,], [], out + "/" + name, header, expected);
-    wait ran(test, "run under GC stress", [executable,], [("YEL_GC_STRESS", "1"),], out + "/" + name + ".stress", header, expected);
+    if stressed { wait ran(test, "run under GC stress", [executable,], [("YEL_GC_STRESS", "1"),], out + "/" + name + ".stress", header, expected); }
 }
 
 // the header at the start of source, or why there is none

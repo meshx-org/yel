@@ -21,6 +21,15 @@
 //                                    and (WASI_SDK) as wasm: -Dgc-stress=<n> (5000),
 //                                    -Dgc-stress-wasm=<n> (20000) allocations between collections
 //   -Dwasi-sdk=<dir>                 the component tests (WASI_SDK by default; wasmtime runs them)
+//   -Dskip-interp                    not the interpreted runs (yelc run: test-run)
+//   -Dskip-gc-stress                 not each test's second run, under YEL_GC_STRESS=1
+//   -Dskip-incremental               not the compiler's incremental-check tests (each checks the
+//                                    whole compiler again and again: the slowest of all)
+//                                    (each skip a part no target changes: CI runs it on one target)
+//   -Dskip-bitcode                   not the bitcode backend's tests (they run where clang is, and
+//                                    need LLVM's opt: macOS on Intel has no LLVM to install)
+//   -Dshard=<i>/<n>                  of tests/language and tests/std, only the i-th of n parts (1 to
+//                                    n: CI runs the parts on runners of their own)
 
 from "std:build" include build;
 
@@ -109,6 +118,14 @@ resource Tests {
     // the runs of tests/host (natively, as a component, as a bitcode one): each after the one
     // before, since they share their files (build/fs-test-*)
     hosts: list<build.step>,
+    // what runs: the interpreted runs (yelc run), the runs under YEL_GC_STRESS=1, the compiler's
+    // incremental-check tests (-Dskip-interp, -Dskip-gc-stress, -Dskip-incremental)
+    interp: bool,
+    gc-stress: bool,
+    incremental: bool,
+    // of tests/language and tests/std, the part these are (0 to parts - 1; -Dshard=<i>/<n>)
+    part: s64,
+    parts: s64,
 }
 
 tests: func(b: build.builder, flags: list<string>, c3: build.generated) {
@@ -116,8 +133,14 @@ tests: func(b: build.builder, flags: list<string>, c3: build.generated) {
     let stress = b.option("gc-stress", "Allocations between collections, the compiler compiling itself (-Dfull)", "5000");
     let stress-wasm = b.option("gc-stress-wasm", "Allocations between collections, the compiler as wasm compiling itself (-Dfull)", "20000");
     let sdk = b.option("wasi-sdk", "The WASI SDK's directory, for the component tests", build.variable("WASI_SDK", ""));
+    let skipped = { name: string, what: string -> b.option("skip-{name}", "Not {what}", "false") == "true" };
+    let interp = !skipped("interp", "the interpreted runs (yelc run)");
+    let gc-stress = !skipped("gc-stress", "the runs under YEL_GC_STRESS=1");
+    let incremental = !skipped("incremental", "the compiler's incremental-check tests");
+    let bitcode-tested = !skipped("bitcode", "the bitcode backend's tests (else where clang is)");
+    let (part, parts) = shard(b.option("shard", "Of tests/language and tests/std, only the i-th of n parts (<i>/<n>)", ""));
     let all = b.step("test", "Every test", [b.installed,]);
-    let t: Tests = { b: b, yelc: "build/yelc2", flags: flags, all: all, hosts: [], };
+    let t: Tests = { b: b, yelc: "build/yelc2", flags: flags, all: all, hosts: [], interp: interp, gc-stress: gc-stress, incremental: incremental, part: part, parts: parts, };
 
     language(t);
     programs(t);
@@ -135,7 +158,7 @@ tests: func(b: build.builder, flags: list<string>, c3: build.generated) {
 
     if sdk != "" { components(t, sdk, if full { stress-wasm } else { "" }, c3); }
     match b.find-program("clang") {
-        some(_) => bitcode(t, sdk),
+        some(_) => { if bitcode-tested { bitcode(t, sdk); } }
         none => {}
     }
     let seeding = b.command([
@@ -164,7 +187,7 @@ programs: func(t: Tests) {
         let name = entry.substring(0, entry.len() - 1);
         if !names.contains("{name}.out") { continue; }
         let program = artifact(t, b.executable(name, "tests/packages/" + name));
-        for stressed in [false, true,] {
+        for stressed in stress-runs(t) {
             let running = b.run-artifact(program).named(if stressed { "test {name} (YEL_GC_STRESS=1)" } else { "test {name}" });
             if stressed { running.set-environment("YEL_GC_STRESS", "1"); }
             running.expect-output("tests/packages/{name}.out");
@@ -194,7 +217,8 @@ programs: func(t: Tests) {
 }
 
 // std's own tests, beside it (a package's *.test.yel: core's in its folders) and the compiler's
-// (compiler/*.test.yel), each yelc test's runner run; std's again under YEL_GC_STRESS=1
+// (compiler/*.test.yel), each yelc test's runner run; std's again under YEL_GC_STRESS=1 (but with
+// -Dskip-gc-stress)
 packages: func(t: Tests) {
     let b = t.b;
     let steps: list<build.step> = [];
@@ -205,13 +229,27 @@ packages: func(t: Tests) {
         if !tested { continue; }
         let name = "std-" + entry.substring(0, entry.len() - 1);
         let runner = artifact(t, b.test(name, package));
-        for stressed in [false, true,] {
+        for stressed in stress-runs(t) {
             let running = b.run-artifact(runner).named(if stressed { "{name} (YEL_GC_STRESS=1)" } else { name });
             if stressed { running.set-environment("YEL_GC_STRESS", "1"); }
             steps.push(running);
         }
     }
-    steps.push(b.run-artifact(artifact(t, b.test("compiler", "compiler"))).named("compiler"));
+    // the compiler's: a step for each file, so they run together (compiler/<name>.test.yel holds
+    // module <name>-tests, and the runner runs the tests whose names hold what it is given); the
+    // incremental check's (it checks the whole compiler again and again) but with -Dskip-incremental
+    let compiler = artifact(t, b.test("compiler", "compiler"));
+    for entry in b.entries("compiler") {
+        if !entry.ends-with(".test.yel") { continue; }
+        let name = entry.substring(0, entry.len() - 9);
+        if name == "incremental" {
+            if t.incremental { for one in incremental-tests(t, compiler) { steps.push(one); } }
+            continue;
+        }
+        let running = b.run-artifact(compiler).named("compiler {name}");
+        running.add-argument("{name}-tests.");
+        steps.push(running);
+    }
     suite(t, "test-units", "std's tests and the compiler's", steps);
 }
 
@@ -232,13 +270,18 @@ language: func(t: Tests) {
     for one in b.system-libraries() { cc.push(one); }
     let tests = tests-in(b, "tests/language");
     for one in tests-in(b, "tests/std") { tests.push(one); }
-    for test in tests {
+    for index in 0..tests.len() {
+        if index % t.parts != t.part { continue; }
+        let test = tests[index];
         let name = test.substring(6, test.len() - 4);
-        for backend in ["native", "interp",] {
+        for backend in if t.interp { ["native", "interp",] } else { ["native",] } {
             let running = after(t, b.run-artifact(runner).named("{name} ({backend})"));
             for one in [t.yelc, backend, test,] { running.add-argument(one); }
             let _ = running.output-dir("out");
-            if backend == "native" { for one in cc { running.add-argument(one); } }
+            if backend == "native" {
+                if !t.gc-stress { running.add-argument("--no-gc-stress"); }
+                for one in cc { running.add-argument(one); }
+            }
             for one in [test, t.yelc, "runtime/prelude.yel", "runtime/std",] { running.input(one); }
             // (the packages a test includes: only modules' tests include any)
             if test.starts-with("tests/language/modules/") { running.input("tests/packages"); }
@@ -464,6 +507,37 @@ artifact: func(t: Tests, made: build.artifact) -> build.artifact {
     made.c-flags(t.flags);
     made.compile.depend(t.b.installed);
     made
+}
+
+// the incremental check's tests, each a step of its own (alone they take longer than every other test
+// together, body-edits the most): each must tell that it ran and passed, so a test renamed or gone
+// fails here rather than running none
+incremental-tests: func(t: Tests, compiler: build.artifact) -> list<build.step> {
+    let writing = t.b.write-files().named("incremental tests' output");
+    let steps: list<build.step> = [];
+    for one in ["body-edits", "signature-edit",] {
+        let name = "incremental-tests.{one}";
+        let running = t.b.run-artifact(compiler).named("compiler {name}");
+        running.add-argument(name);
+        running.expect-output(writing.add-file("{one}.out", "ok   {name}\n1 test, 0 failed\n"));
+        steps.push(running);
+    }
+    steps
+}
+
+// -Dshard=<i>/<n>: the part (from 0) and how many (none given: the one part, 0 of 1)
+shard: func(given: string) -> tuple<s64, s64> {
+    if given == "" { return (0, 1); }
+    let at = given.find("/").unwrap-or(-1);
+    let part = number.parse-int(given.substring(0, if at < 0 { 0 } else { at })).unwrap-or(0);
+    let parts = number.parse-int(given.substring(at + 1, given.len())).unwrap-or(0);
+    if at < 0 || parts < 1 || part < 1 || part > parts { panic("-Dshard is <i>/<n>, 1 <= i <= n: not {given}"); }
+    (part - 1, parts)
+}
+
+// a test's runs: as it is, and again under YEL_GC_STRESS=1 (but with -Dskip-gc-stress)
+stress-runs: func(t: Tests) -> list<bool> {
+    if t.gc-stress { [false, true,] } else { [false,] }
 }
 
 // a step of the tests: run once build/yelc2 is made

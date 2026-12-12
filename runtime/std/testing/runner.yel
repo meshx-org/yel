@@ -1,6 +1,8 @@
 // The runner yelc test makes (packages.yel's test-runner) calls these: which tests to run, each in
-// a child process of its own (std:process: a failure, a panic, ends only it), and what each did,
-// then how many failed. And a test's snapshots: the runner loads the file of
+// a process of its own (the runner's own program started again for that one test, std:process's
+// run: a failure, a panic, ends only it), and what each did, then how many failed. Not a fork: the
+// runtime runs main on a thread of its own (its stack), and macOS's frameworks (the system's
+// resolver, getaddrinfo) abort a child forked from a process that ever made a thread. And a test's snapshots: the runner loads the file of
 // its test's file before it runs (prepare), expect.snapshot compares against them and records what
 // is new or changed (snapshot), and the runner writes the file again once it passed (save). A file
 // of snapshots is snapshots/<file>.snap beside the test's file: each one a line === <test> <n>
@@ -13,8 +15,21 @@ from "std:cli" include environment;
 from "std:filesystem" include types, preopens;
 
 module runner {
-    // whether a test is to run: the arguments (the program's first left out) name it, or name none
+    // what the runner gives the program it starts for one test, before that test's name
+    @(private) one-test: func() -> string { "--yelc-test-one" }
+
+    // the test this process was started for (by its runner), else none: it runs that one alone
+    @(private) only: func(arguments: list<string>) -> option<string> {
+        if arguments.len() == 3 && arguments[1] == one-test() { some(arguments[2]) } else { none }
+    }
+
+    // whether a test is to run: the one this process was started for, or one the arguments (the
+    // program's first left out) name, or any where they name none
     chosen: func(arguments: list<string>, name: string) -> bool {
+        match only(arguments) {
+            some(one) => { return one == name; }
+            none => {}
+        }
         if arguments.len() <= 1 { return true; }
         for index in 1..arguments.len() {
             if name.contains(arguments[index]) { return true; }
@@ -22,12 +37,35 @@ module runner {
         false
     }
 
-    // where a test runs: 0 in a child of its own (the child), its id (the runner), or -1 where
-    // there is no child (a target without processes: the test runs in the runner)
-    start: func() -> s64 {
-        match process.fork() {
-            ok(none) => 0,
-            ok(some(child)) => child,
+    // how the process of the last test the runner started ended: the code it ended with, or the
+    // signal that ended it (0 for none)
+    let ended-code: s64;
+    let ended-signal: s64;
+
+    // where the test name runs: 0 here, this process the one started for it (it ends once the test
+    // has run); 1 in a process the runner started for it, which has ended (report tells how); or
+    // -1 here, the runner's, where none can be started (a target without processes)
+    start: func(arguments: list<string>, name: string) -> s64 {
+        match only(arguments) {
+            some(_) => { return 0; }
+            none => {}
+        }
+        let program = executable-path();
+        if program == "" { return -1; }
+        match process.run(program, [one-test(), name,]) {
+            ok(how) => {
+                match how {
+                    code(number) => {
+                        ended-code = number;
+                        ended-signal = 0;
+                    }
+                    signal(number) => {
+                        ended-code = 0;
+                        ended-signal = number;
+                    }
+                }
+                1
+            }
             err(_) => -1,
         }
     }
@@ -35,27 +73,23 @@ module runner {
     // the child's test passed: it ends here
     passed: func() -> never { process.end(0) }
 
-    // a test's outcome told (ok, or FAIL): whether it passed. child: the one it ran in (-1: it ran
-    // here, and got to its end)
+    // a test's outcome told (ok, or FAIL): whether it passed. child: start's (-1: it ran here, and
+    // got to its end)
     report: func(name: string, child: s64) -> bool {
         if child < 0 {
             print("ok   {name}\n");
             return true;
         }
-        match process.wait(child) {
-            ok(code(0)) => {
-                print("ok   {name}\n");
-                true
-            }
-            ok(signal(number)) => {
-                print("FAIL {name} (signal {number})\n");
-                false
-            }
-            _ => {
-                print("FAIL {name}\n");
-                false
-            }
+        if ended-signal != 0 {
+            print("FAIL {name} (signal {ended-signal})\n");
+            return false;
         }
+        if ended-code != 0 {
+            print("FAIL {name}\n");
+            return false;
+        }
+        print("ok   {name}\n");
+        true
     }
 
     // the test running (prepare's: none, before one), its snapshots' file, the snapshots stored
@@ -250,8 +284,16 @@ module runner {
         let _ = wait dirs[0].0.create-directory-at(path);
     }
 
-    // how many ran and failed, told: the runner's exit status (1 where any failed)
-    summary: func(ran: s32, failed: s32) -> s32 {
+    // how many ran and failed, told: the runner's exit status (1 where any failed). A process
+    // started for one test gets here only where it has none of that name
+    summary: func(arguments: list<string>, ran: s32, failed: s32) -> s32 {
+        match only(arguments) {
+            some(one) => {
+                eprint("no test {one}\n");
+                return 1;
+            }
+            none => {}
+        }
         print("{ran} {if ran == 1 { "test" } else { "tests" }}, {failed} failed\n");
         if failed > 0 { 1 } else { 0 }
     }
