@@ -23,12 +23,12 @@ module page-view {
     }
 }
 
-main: func() {
+main: async func() {
     let p = page-view.new();
-    page-view.mount(p, 0);
+    wait page-view.mount(p, 0);
     let clicks = dom.handler-ids("click");
     print("click +\n");
-    page-view.dispatch(p, clicks[0], event-payload.none);
+    wait page-view.dispatch(p, clicks[0], event-payload.none);
     print("click close\n");
-    page-view.dispatch(p, clicks[1], event-payload.none);
+    wait page-view.dispatch(p, clicks[1], event-payload.none);
 }
