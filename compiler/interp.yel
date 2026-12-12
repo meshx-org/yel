@@ -138,6 +138,9 @@ variant Code {
     record(RecordCode),
     branch(BranchCode),
     block(list<StatementCode>),
+    list(ListCode),
+    interp(InterpCode),
+    cast(CastCode),
     tree(Expr),
 }
 
@@ -146,9 +149,21 @@ resource BinaryCode { first: s64, second: s64, left: Code, right: Code, }
 // (body: the callee's code, kept here once it is compiled: no lookup each call)
 resource CallCode { function: Func, args: list<Code>, body: option<Compiled>, }
 
-resource NativeCode { key: string, args: list<Code>, }
+// (family: which of std's natives it is, found once: a list's, a map's, a text's, a buffer's
+// (1 to 4), each by its name; 0: any other, by native's whole key)
+resource NativeCode { key: string, args: list<Code>, family: s64, name: string, }
 
-resource FieldCode { target: Code, field: Field, }
+// (index: where the field was in the last value read, tried first)
+resource FieldCode { target: Code, field: Field, index: s64, }
+
+// what eval works out of a node's type each time it runs, worked out once: a list literal's
+// whether its list is fixed, an interpolation's display func for each part ("": none), the type a
+// cast makes, settled
+resource ListCode { items: list<Code>, fixed: bool, }
+
+resource InterpCode { parts: list<Code>, displays: list<string>, }
+
+resource CastCode { value: Code, target: Type, }
 
 // a record literal laid out once: its values in the order written, then each field's from the
 // value at sources[k] (-1: its type's zero, zeros[k])
@@ -424,6 +439,11 @@ resource Interp {
     machine: Machine,
     // each literal's value, made once (its text read the first time it is evaluated)
     literals: map<Expr, Value>,
+    // a list literal's whether its list is fixed, an interpolation part's display func ("": none),
+    // each found once (eval's; code's are in its Code)
+    fixed-lists: map<Expr, bool>,
+    part-displays: map<Expr, string>,
+    cast-targets: map<Expr, Type>,
     // whether each expression waits or starts, found once
     waits: map<Expr, bool>,
     bindings: Bindings,
@@ -471,6 +491,9 @@ module interp {
             small-s32: small-integers("s32"),
             small-s64: small-integers("s64"),
             literals: map.new(),
+            fixed-lists: map.new(),
+            part-displays: map.new(),
+            cast-targets: map.new(),
             waits: map.new(),
             bindings: { exprs: map.new(), assigns: map.new(), },
             flow: Flow.normal,
@@ -561,15 +584,25 @@ module interp {
         value
     }
 
-    // a binding made: a new cell in its slot (a closure made before keeps the old one)
+    // a binding made: a new cell in its slot (a closure made before keeps the old one); one no
+    // closure captures (the checker's mark says) its cell written again, where it has one: nothing
+    // but this frame holds it, and a loop's let makes no garbage each turn
     @(private) bind-mark: func(run: Interp, mark: Mark, value: Value) {
         let at = slot(run, mark);
         let cells = run.cells.cells;
+        run.bound += 1;
+        if !mark.captured && at < cells.len() {
+            let held = cells[at];
+            if held != run.unbound {
+                held.value = value;
+                held.order = run.bound;
+                return;
+            }
+        }
         loop {
             if cells.len() > at { break; }
             cells.push(run.unbound);
         }
-        run.bound += 1;
         cells[at] = { value: value, order: run.bound, };
     }
 
@@ -817,7 +850,8 @@ module interp {
             consts: run.consts, globals: run.globals, global-decls: run.global-decls,
             cells: { cells: [], family: run.cells.family, }, slots: run.slots, unbound: run.unbound, bound: 0, hosted: run.hosted, callees: run.callees, compiled: run.compiled, machine: run.machine,
             yes: run.yes, no: run.no, small-s32: run.small-s32, small-s64: run.small-s64,
-            literals: run.literals, waits: run.waits, bindings: run.bindings, flow: Flow.normal,
+            literals: run.literals, fixed-lists: run.fixed-lists, part-displays: run.part-displays, cast-targets: run.cast-targets,
+            waits: run.waits, bindings: run.bindings, flow: Flow.normal,
             displays: run.displays, running: run.running, arguments: run.arguments,
             contexts: contexts, given: map.new(),
         }
@@ -1332,7 +1366,7 @@ module interp {
                 for argument in method.args { args.push(argument); }
                 call-code(run, expression, method.name, args)
             }
-            field(field) => if is-type-name(run, field.target) { Code.tree(expression) } else { Code.field({ target: code(run, field.target), field: field, }) },
+            field(field) => if is-type-name(run, field.target) { Code.tree(expression) } else { Code.field({ target: code(run, field.target), field: field, index: 0, }) },
             record-lit(fields) => record-code(run, expression, fields),
             if-else(branching) => Code.branch({
                 condition: code(run, branching.cond),
@@ -1344,6 +1378,9 @@ module interp {
             }),
             block(block) => Code.block(statements-code(run, block)),
             widen(widened) => code(run, widened.value),
+            list-lit(items) => Code.list({ items: items.map({ one -> code(run, one) }), fixed: is-fixed-list(expression), }),
+            interp(parts) => Code.interp({ parts: parts.map({ one -> code(run, one) }), displays: parts.map({ one -> run.displays.get-or(type-name(one.ty), "") }), }),
+            cast(casting) => Code.cast({ value: code(run, casting.value), target: cast-target(casting.ty), }),
             _ => Code.tree(expression),
         }
     }
@@ -1393,7 +1430,10 @@ module interp {
                 if function.is-generator || function.is-async { return Code.tree(expression); }
                 Code.call({ function: function, args: args.map({ one -> code(run, one) }), body: none, })
             }
-            native => Code.native({ key: name, args: args.map({ one -> code(run, one) }), }),
+            native => {
+                let (family, short) = native-family(run, name);
+                Code.native({ key: name, args: args.map({ one -> code(run, one) }), family: family, name: short, })
+            }
             made => Code.tree(expression),
         }
     }
@@ -1412,8 +1452,34 @@ module interp {
             record(making) => run-record(run, making),
             branch(branching) => run-branch(run, branching),
             block(statements) => run-statements(run, statements),
+            list(making) => run-list(run, making),
+            interp(making) => run-interp(run, making),
+            cast(casting) => {
+                let value = run-code(run, casting.value);
+                if stopped(run) { return Value.unit; }
+                cast-to(value, casting.target)
+            }
             tree(expression) => eval(run, expression),
         }
+    }
+
+    @(private) run-list: func(run: Interp, making: ListCode) -> Value {
+        let values: list<Value> = [];
+        for one in making.items { values.push(copied(run-code(run, one))); }
+        if stopped(run) { return Value.unit; }
+        Value.list({ items: values, fixed: making.fixed, version: 0, })
+    }
+
+    @(private) run-interp: func(run: Interp, making: InterpCode) -> Value {
+        let out = buffer(16);
+        for index in 0..making.parts.len() {
+            let value = run-code(run, making.parts[index]);
+            if stopped(run) { return Value.unit; }
+            // a value of a type with a display func: that func's text (not inside it)
+            let display = making.displays[index];
+            out.push(if display != "" && display != run.running { held-text(call-key(run, display, [value,])) } else { shown(value, true) });
+        }
+        Value.text(out.to-string())
     }
 
     @(private) run-call: func(run: Interp, called: CallCode) -> Value {
@@ -1438,12 +1504,47 @@ module interp {
         let values: list<Value> = [];
         for one in called.args { values.push(run-code(run, one)); }
         if stopped(run) { return Value.unit; }
-        call-key(run, called.key, values)
+        // (a list's, a map's, a text's or a buffer's: straight to it, not through native's keys)
+        let found = match called.family {
+            1 => list-native(called.name, values),
+            2 => map-native(called.name, values),
+            3 => text-native(called.name, values),
+            4 => buffer-native(called.name, values),
+            _ => none,
+        };
+        match found {
+            some(value) => value,
+            none => call-key(run, called.key, values),
+        }
+    }
+
+    // which of std's natives a key is (as native finds it), and its name there: 0 for another (a
+    // host's own, which native looks at first, too)
+    @(private) native-family: func(run: Interp, key: string) -> tuple<s64, string> {
+        if run.hosted.has(key) { return (0, ""); }
+        for family in [(1, "yel:std/list."), (2, "yel:std/map."), (3, "yel:std/text."), (4, "yel:std/buffer."),] {
+            let (number, prefix) = family;
+            if key.starts-with(prefix) { return (number, key.substring(prefix.len(), key.len())); }
+        }
+        (0, "")
     }
 
     @(private) run-field: func(run: Interp, reading: FieldCode) -> Value {
         let target = run-code(run, reading.target);
         if stopped(run) { return Value.unit; }
+        // (where it was last time: a record's fields are where its type has them)
+        match target {
+            object(object) => {
+                let at = reading.index;
+                if at < object.fields.len() && object.fields[at] == reading.field.name {
+                    tell(run, object, at, "access");
+                    return object.values[at];
+                }
+                let found = object.fields.index-of(reading.field.name);
+                if found >= 0 { reading.index = found; }
+            }
+            _ => {}
+        }
         field-read(run, target, reading.field)
     }
 
@@ -1886,13 +1987,36 @@ module interp {
                 { kind: kind, register: register, }
             }
             widen(widened) => value-into(run, assembly, widened.value, into, kind),
+            // (a record of literals, made once: what #caller-location gives a call, a std:testing
+            // expect's place)
+            record-lit(_) => if literal-record(expression) { constant-into(run, assembly, expression, kind, into) } else { refused(assembly) },
             _ => refused(assembly),
         }
     }
 
-    // a literal's value, made once now: a word's bits, or a Value (a string's)
+    // whether an expression is a record literal whose fields are literals (or such records), all
+    // of it known before the program runs
+    @(private) literal-record: func(expression: Expr) -> bool {
+        match expression.kind {
+            int-lit(_) => true,
+            float-lit(_) => true,
+            bool-lit(_) => true,
+            char-lit(_) => true,
+            str-lit(_) => true,
+            record-lit(fields) => fields.all({ field -> literal-record(field.value) }),
+            _ => false,
+        }
+    }
+
+    // a literal's value, made once now: a word's bits, or a Value (a string's, a value record's:
+    // each binding copies one, so no two share what one writes; never a resource's, which is
+    // shared)
     @(private) constant-into: func(run: Interp, assembly: Assembly, expression: Expr, kind: register-kind, into: s64) -> Operand {
         let value = eval(run, expression);
+        match value {
+            object(object) => if !object.copied { return refused(assembly); },
+            _ => {}
+        }
         let register = target(assembly, kind, into);
         if kind == register-kind.value {
             assembly.constants.push(value);
@@ -3262,9 +3386,13 @@ module interp {
             list-lit(items) => {
                 let values: list<Value> = [];
                 for one in items { values.push(copied(eval(run, one))); }
-                let fixed = match settled-type(without-readonly(expression.ty)) {
-                    fixed-list(_) => true,
-                    _ => false,
+                let fixed = match run.fixed-lists.get(expression) {
+                    some(found) => found,
+                    none => {
+                        let found = is-fixed-list(expression);
+                        run.fixed-lists.set(expression, found);
+                        found
+                    }
                 };
                 Value.list({ items: values, fixed: fixed, version: 0, })
             }
@@ -3273,7 +3401,14 @@ module interp {
                 for part in parts {
                     let value = eval(run, part);
                     // a value of a type with a display func: that func's text (not inside it)
-                    let display = run.displays.get-or(type-name(part.ty), "");
+                    let display = match run.part-displays.get(part) {
+                        some(found) => found,
+                        none => {
+                            let found = run.displays.get-or(type-name(part.ty), "");
+                            run.part-displays.set(part, found);
+                            found
+                        }
+                    };
                     out.push(if display != "" && display != run.running { held-text(call-key(run, display, [value,])) } else { shown(value, true) });
                 }
                 Value.text(out.to-string())
@@ -3335,7 +3470,18 @@ module interp {
             record-lit(fields) => record-value(run, expression, fields),
             match-expr(match-expression) => match-value(run, match-expression),
             closure(closure) => Value.func(Callable.closure({ node: closure, cells: copied-frame(run.cells), bindings: run.bindings, })),
-            cast(casting) => cast(eval(run, casting.value), casting.ty),
+            cast(casting) => {
+                let value = eval(run, casting.value);
+                let target = match run.cast-targets.get(expression) {
+                    some(found) => found,
+                    none => {
+                        let found = cast-target(casting.ty);
+                        run.cast-targets.set(expression, found);
+                        found
+                    }
+                };
+                cast-to(value, target)
+            }
             is-test(is-test) => Value.bool(has-type(run, eval(run, is-test.value), is-test.ty)),
             try-as(try-as) => {
                 let value = eval(run, try-as.value);
@@ -4106,8 +4252,20 @@ module interp {
 
     // x as T: an integer wrapped to T's width, a float to an integer saturating (NaN to 0), toward
     // zero; an integer to a float, the nearest; a char's code point and back
-    @(private) cast: func(value: Value, wanted: Type) -> Value {
-        let target = settled-type(erase-distinct(wanted));
+    @(private) cast: func(value: Value, wanted: Type) -> Value { cast-to(value, cast-target(wanted)) }
+
+    // the type a cast makes, settled (what cast-to takes)
+    @(private) cast-target: func(wanted: Type) -> Type { settled-type(erase-distinct(wanted)) }
+
+    // whether a list literal's list is a fixed list
+    @(private) is-fixed-list: func(expression: Expr) -> bool {
+        match settled-type(without-readonly(expression.ty)) {
+            fixed-list(_) => true,
+            _ => false,
+        }
+    }
+
+    @(private) cast-to: func(value: Value, target: Type) -> Value {
         match target {
             num(kind) => {
                 if is-int(kind) {
