@@ -78,7 +78,7 @@ of it in place of the snapshot:
 
 ```toml
 [grammars.yel]
-repository = "https://github.com/szkabaroli/yel2"
+repository = "https://github.com/meshx-org/yel"
 rev = "<commit>"
 path = "editors/tree-sitter-yel"
 ```

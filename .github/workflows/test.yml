@@ -35,7 +35,7 @@ jobs:
           - target: darwin-x64
             runner: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # (the bitcode tests: clang and LLVM's opt, whose verifier checks every module yelc writes)
       - name: install LLVM 22 (Linux)
         if: runner.os == 'Linux'
@@ -70,7 +70,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: upload log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bootstrap-${{ matrix.target }}
           path: bootstrap.log
@@ -82,7 +82,7 @@ jobs:
     env:
       WASI_SDK: /opt/wasi-sdk
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # (the bitcode tests: clang and LLVM's opt, whose verifier checks every module yelc writes)
       - name: install LLVM 22 (Linux)
         if: runner.os == 'Linux'
@@ -122,7 +122,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: upload log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bootstrap-full
           path: bootstrap.log

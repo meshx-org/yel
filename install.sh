@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs yel (yelc and yel-lsp, with the runtime they read) from a GitHub release:
 #
-#   curl -fsSL https://raw.githubusercontent.com/szkabaroli/yel2/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/meshx-org/yel/main/install.sh | sh
 #
 # YEL_VERSION   the release's tag (pre-alpha-3); by default the newest, pre-releases included
 # YEL_INSTALL   where it goes (by default ~/.yel): the archive's directory, bin/ in it
@@ -9,7 +9,7 @@
 # Linux and macOS, x64 and arm64. A C compiler (cc) builds what yelc makes.
 set -eu
 
-repo=szkabaroli/yel2
+repo=meshx-org/yel
 dir=${YEL_INSTALL:-"$HOME/.yel"}
 
 fail() { echo "yel: $*" >&2; exit 1; }

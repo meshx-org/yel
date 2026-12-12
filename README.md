@@ -10,16 +10,16 @@
 <br>
 
 <p align="center">
-  The self-hosted compiler for <a href="https://github.com/szkabaroli/yel2">yel</a>: a small, statically typed language
+  The self-hosted compiler for <a href="https://github.com/meshx-org/yel">yel</a>: a small, statically typed language
 </p>
 
 <br>
 
 <div align="center">
 
-[![Test](https://github.com/szkabaroli/yel2/actions/workflows/test.yml/badge.svg)](https://github.com/szkabaroli/yel2/actions/workflows/test.yml)
-[![Release](https://github.com/szkabaroli/yel2/actions/workflows/release.yml/badge.svg)](https://github.com/szkabaroli/yel2/actions/workflows/release.yml)
-[![Pre-release](https://img.shields.io/github/v/release/szkabaroli/yel2?include_prereleases&label=pre-release)](https://github.com/szkabaroli/yel2/releases)
+[![Test](https://github.com/meshx-org/yel/actions/workflows/test.yml/badge.svg)](https://github.com/meshx-org/yel/actions/workflows/test.yml)
+[![Release](https://github.com/meshx-org/yel/actions/workflows/release.yml/badge.svg)](https://github.com/meshx-org/yel/actions/workflows/release.yml)
+[![Pre-release](https://img.shields.io/github/v/release/meshx-org/yel?include_prereleases&label=pre-release)](https://github.com/meshx-org/yel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
@@ -71,19 +71,19 @@ main: func() {
 ## Install
 
 Pre-alpha builds for Linux and macOS, x64 and arm64, from the
-[releases](https://github.com/szkabaroli/yel2/releases).
+[releases](https://github.com/meshx-org/yel/releases).
 
 **Homebrew** (macOS, Linux):
 
 ```sh
-brew tap szkabaroli/yel2 https://github.com/szkabaroli/yel2
+brew tap meshx-org/yel https://github.com/meshx-org/yel
 brew install yel
 ```
 
 **Install script** (macOS, Linux), into `~/.yel`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/szkabaroli/yel2/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/meshx-org/yel/main/install.sh | sh
 ```
 
 `YEL_VERSION=pre-alpha-3` installs a given release and `YEL_INSTALL=<dir>` puts it elsewhere.
