@@ -4,6 +4,12 @@ name: Test
 # the runtime are built for the system they run on): the seed, stages 1 to 3, the fixed point and
 # every test. Then once more on linux-x64 as a release builds it (--full: -O2, and the compiler
 # compiling itself under GC stress), with the WASI 0.3 component tests (wasi-sdk, wasmtime, wac).
+#
+# A PR's run divides the work, as Zig's CI does, rather than dropping any of it: what no target
+# changes runs once, in the full job (-O2), and each target's job skips it (-Dskip-interp: the
+# interpreted runs; -Dskip-gc-stress: each test's second run, under YEL_GC_STRESS=1;
+# -Dskip-incremental: the compiler's incremental-check tests, the slowest), and the compiler compiling
+# itself under GC stress collects a tenth as often. A push to main runs everything everywhere.
 on:
   push:
     branches: [main]
@@ -53,7 +59,10 @@ jobs:
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
       - name: bootstrap and test
         shell: bash
-        run: ./bootstrap.sh 2>&1 | tee bootstrap.log
+        env:
+          SKIP: ${{ github.event_name == 'pull_request' && '-Dskip-interp -Dskip-gc-stress -Dskip-incremental' || '' }}
+        # (SKIP unquoted: an option a word)
+        run: ./bootstrap.sh $SKIP test 2>&1 | tee bootstrap.log
       - name: summary
         if: always()
         shell: bash
@@ -83,6 +92,9 @@ jobs:
     timeout-minutes: 60
     env:
       WASI_SDK: /opt/wasi-sdk
+      # (allocations between collections, the compiler compiling itself: a PR's a tenth as many)
+      GC_STRESS: ${{ github.event_name == 'pull_request' && '50000' || '5000' }}
+      GC_STRESS_WASM: ${{ github.event_name == 'pull_request' && '200000' || '20000' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
