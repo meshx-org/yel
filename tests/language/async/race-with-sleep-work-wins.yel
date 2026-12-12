@@ -10,7 +10,7 @@ quick: async func() -> string {
 }
 
 main: async func() {
-    match wait quick() | sleep(2000) {
+    match wait quick() | sleep(200) {
         let text: string => expect.equal(text, "quick"),
         () => expect.fail("the timer won"),
     }

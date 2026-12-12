@@ -5,9 +5,12 @@
 # rest to build.yel (yelc build): stages 1 to 3, the fixed point and every test, each step run
 # once what it needs is done, together, and made again only where what goes into it changed.
 #
-#   ./bootstrap.sh                 quick, for development: -O0, the stages and every test (each
+#   ./bootstrap.sh                 quick, for development: the stages and every test (each
 #                                  program also under GC stress; WASI_SDK=<dir>: the component
-#                                  tests too)
+#                                  tests too). Each test's C at -O0 (OPT), but the compilers at -O1
+#                                  (COMPILER_OPT) and the runtime at -O2 (RUNTIME_OPT): a test runs
+#                                  in no time, its compile is what it costs, and an -O0 yelc on an
+#                                  -O0 collector compiled ~3 times slower, the same C
 #   ./bootstrap.sh --full          -O2, and the compiler compiling itself under GC stress, natively
 #                                  and (WASI_SDK) as wasm; GC_STRESS=n: collect every n allocations
 #                                  (default 5000: a self-compile makes ~13 million, each collection
@@ -33,13 +36,22 @@ case "${1:-}" in
 esac
 [ $# -gt 0 ] && steps="$*"
 if [ $full = true ]; then OPT=${OPT:--O2}; else OPT=${OPT:--O0}; fi
+# (the compilers and the runtime: as OPT where it optimizes, a release's -O2; else -O1, a third of
+# -O2's cc time for nearly all its speed, and -O2 for the runtime, half a second once)
+if [ "$OPT" = -O0 ]; then
+	COMPILER_OPT=${COMPILER_OPT:--O1}
+	RUNTIME_OPT=${RUNTIME_OPT:--O2}
+else
+	COMPILER_OPT=${COMPILER_OPT:-$OPT}
+	RUNTIME_OPT=${RUNTIME_OPT:-$OPT}
+fi
 # a native build links libuv (runtime/libuv: the native host's event loop), built once
 sh runtime/libuv/build.sh build
-CFLAGS="$OPT -Iruntime -Iruntime/libuv/include"
+CFLAGS="$RUNTIME_OPT -Iruntime -Iruntime/libuv/include"
 # what goes into a file this makes, as one line (its sources' checksum, the C compiler and flags):
 # each is made again only where its stamp (beside it) differs. A linked program is not the same
 # bytes twice, and build.yel keys stage 1 by the seed's
-stamp() { echo "$(cat "$@" | cksum) $CC $OPT"; }
+stamp() { echo "$(cat "$@" | cksum) $CC $RUNTIME_OPT $COMPILER_OPT"; }
 # the runtime's definitions (runtime/yel.c), compiled once and linked with every program
 if [ "$(cat build/yel.o.stamp 2> /dev/null)" != "$(stamp runtime/yel.c runtime/*.h)" ]; then
 	$CC $CFLAGS -c -o build/yel.o runtime/yel.c
@@ -53,7 +65,7 @@ if [ "$(uname -s)" = Linux ]; then LIBS="$LIBS -ldl -lrt"; fi
 SEED_CFLAGS=$CFLAGS
 SEED_LIBS=$LIBS
 if [ -d seed/runtime ]; then
-	SEED_CFLAGS="$OPT -Iseed/runtime -Iruntime/libuv/include"
+	SEED_CFLAGS="$RUNTIME_OPT -Iseed/runtime -Iruntime/libuv/include"
 	SEED_LIBS=${LIBS#build/yel.o }
 	if [ -f seed/runtime/yel.c ]; then
 		$CC $SEED_CFLAGS -c -o build/yel-seed.o seed/runtime/yel.c
@@ -65,7 +77,7 @@ fi
 seed=$(if [ -d seed/runtime ]; then stamp seed/yelc.c seed/runtime/*; else stamp seed/yelc.c runtime/yel.c runtime/*.h; fi)
 if [ "$(cat build/yelc0.stamp 2> /dev/null)" != "$seed" ]; then
 	echo "stage 0: cc seed/yelc.c"
-	$CC $SEED_CFLAGS -o build/yelc0 seed/yelc.c $SEED_LIBS
+	$CC $COMPILER_OPT ${SEED_CFLAGS#"$RUNTIME_OPT"} -o build/yelc0 seed/yelc.c $SEED_LIBS
 	echo "$seed" > build/yelc0.stamp
 fi
 # A seed for another runtime cannot build the build program for this one: stage 1 is built here
@@ -74,10 +86,10 @@ builder=build/yelc0
 if [ -d seed/runtime ]; then
 	echo "stage 1: yelc0 compiler -> build/yelc1.c (the seed's runtime)"
 	build/yelc0 compiler build/yelc1.c
-	$CC $SEED_CFLAGS -o build/yelc1 build/yelc1.c $SEED_LIBS
+	$CC $COMPILER_OPT ${SEED_CFLAGS#"$RUNTIME_OPT"} -o build/yelc1 build/yelc1.c $SEED_LIBS
 	builder=build/yelc1
 fi
 
 # (the steps one word each)
-exec "$builder" build -p build --summary "-Dseed=$builder" "-Dc-optimize=$OPT" "-Dfull=$full" \
+exec "$builder" build -p build --summary "-Dseed=$builder" "-Dc-optimize=$OPT" "-Dc-optimize-compiler=$COMPILER_OPT" "-Dfull=$full" \
 	"-Dgc-stress=${GC_STRESS:-5000}" "-Dgc-stress-wasm=${GC_STRESS_WASM:-20000}" $steps
