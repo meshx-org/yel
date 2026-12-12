@@ -7,7 +7,7 @@
 set -eu
 tag=${1:?usage: tools/formula.sh <tag> <archives dir>}
 archives=${2:?usage: tools/formula.sh <tag> <archives dir>}
-repo=szkabaroli/yel2
+repo=meshx-org/yel
 base="https://github.com/$repo/releases/download/$tag"
 
 sum() {
