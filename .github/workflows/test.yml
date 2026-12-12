@@ -12,6 +12,11 @@ name: Test
 # tests/language and tests/std in three parts (-Dshard), and the units and packages. The compiler
 # compiling itself under GC stress collects a tenth as often. A push to main runs everything in
 # every target's job, at the full stress.
+#
+# darwin-x64 runs on a push to main, not on a PR, and without the bitcode tests (-Dskip-bitcode):
+# Homebrew builds no bottles for Intel macOS since September 2026 and LLVM publishes no binaries
+# for it, so installing LLVM there built it from source, past the job's 45 minutes. The bitcode
+# backend's x64 ABI is linux-x64's, and its macOS tests darwin-arm64's.
 on:
   push:
     branches: [main]
@@ -28,20 +33,13 @@ concurrency:
 jobs:
   bootstrap:
     name: bootstrap ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","darwin-x64":"macos-15-intel"}')[matrix.target] }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-          - target: darwin-arm64
-            runner: macos-15
-          - target: darwin-x64
-            runner: macos-15-intel
+        # (darwin-x64 not on a PR)
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["linux-x64","linux-arm64","darwin-arm64"]' || '["linux-x64","linux-arm64","darwin-arm64","darwin-x64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +53,10 @@ jobs:
           sudo ./llvm.sh 22
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
       - name: install LLVM (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.target != 'darwin-x64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
         run: |
           brew install llvm
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
@@ -63,14 +64,17 @@ jobs:
         shell: bash
         env:
           SKIP: ${{ github.event_name == 'pull_request' && '-Dskip-interp -Dskip-gc-stress -Dskip-incremental' || '' }}
-        # (SKIP unquoted: an option a word)
-        run: ./bootstrap.sh $SKIP test 2>&1 | tee bootstrap.log
+          NO_LLVM: ${{ matrix.target == 'darwin-x64' && '-Dskip-bitcode' || '' }}
+        # (SKIP and NO_LLVM unquoted: an option a word)
+        run: ./bootstrap.sh $SKIP $NO_LLVM test 2>&1 | tee bootstrap.log
       - name: summary
         if: always()
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           {
-            echo "## bootstrap ${{ matrix.target }}"
+            echo "## bootstrap $TARGET"
             echo
             grep -E '^(build: [0-9]+ steps ran|fixed point|no fixed point)' bootstrap.log | sed 's/$/  /' || true
             echo
