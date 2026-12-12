@@ -76,8 +76,7 @@ Pre-alpha builds for Linux and macOS, x64 and arm64, from the
 **Homebrew** (macOS, Linux):
 
 ```sh
-brew tap meshx-org/yel https://github.com/meshx-org/yel
-brew install yel
+brew install meshx-org/tap/yel
 ```
 
 **Install script** (macOS, Linux), into `~/.yel`:
