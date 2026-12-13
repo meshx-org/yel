@@ -4687,6 +4687,7 @@ module interp {
     @(private) process-native: func(name: string, args: list<Value>) -> option<Value> {
         if name == "end" { process.end(held-integer(args[0])); }
         if name == "target" { return some(Value.text(process.target())); }
+        if name == "variable" { return some(option(process.variable(held-text(args[0])).map({ value -> Value.text(value) }))); }
         if name == "fork" {
             return some(match process.fork() {
                 ok(child) => made-result(true, match child {

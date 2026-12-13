@@ -1,0 +1,18 @@
+// ---
+// description: paths joins two paths (one / between them, an absolute one as it is) and cleans one (no ., x/.., doubled or ending /)
+// features: [fs]
+// ---
+from "std:fs" include paths;
+from "std:testing" include expect;
+
+main: func() {
+    expect.equal(paths.join("a", "b"), "a/b");
+    expect.equal(paths.join("a/", "b"), "a/b");
+    expect.equal(paths.join("a", "/b"), "/b");
+    expect.equal(paths.join("", "b"), "b");
+    expect.equal(paths.join("a", ""), "a");
+    expect.equal(paths.clean("./a/./b/../c//d/"), "a/c/d");
+    expect.equal(paths.clean("/a/../.."), "/");
+    expect.equal(paths.clean("../x/.."), "..");
+    expect.equal(paths.clean("a/.."), ".");
+}

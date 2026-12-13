@@ -1,0 +1,11 @@
+// ---
+// description: pad-start and pad-end count the width in chars, as format's {:>n} does, not in bytes
+// features: [text]
+// ---
+from "std:testing" include expect;
+
+main: func() {
+    expect.equal("é".pad-start(3, "_"), "__é");
+    expect.equal("é".pad-end(3, "_"), "é__");
+    expect.equal("é".pad-start(3, "_"), "{"é":_>3}");
+}

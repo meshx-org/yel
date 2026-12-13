@@ -4,9 +4,12 @@
 // none there.
 //
 // One of std's packages: from "std:process" include process; then process.fork(),
-// process.wait(child), process.run("cc", ["-c", "a.c",]), process.run-with(…), wait process.run-async(…), process.end(0).
+// process.wait(child), process.run("cc", ["-c", "a.c",]), process.run-with(…), wait process.run-async(…), process.end(0),
+// process.variable("HOME").
 
 package std:process@0.1.0;
+
+from "std:cli" include environment;
 
 module process {
     // a child of this process, which runs on from here as it does: none in the child itself,
@@ -94,6 +97,15 @@ module process {
     @(private) @c(name = "yel_process_fork") c-fork: extern func() -> s64;
 
     @(private) @c(name = "yel_process_wait") c-wait: extern func(child: s64) -> s64;
+
+    // an environment variable's value; none where it is not set
+    variable: func(name: string) -> option<string> {
+        for pair in environment.get-environment() {
+            let (key, value) = pair;
+            if key == name { return some(value); }
+        }
+        none
+    }
 
     // the target triple this program was built for (arm64-apple-macosx, x86_64-unknown-linux-gnu,
     // wasm32-unknown-wasip3, …; "" for one the runtime does not know)

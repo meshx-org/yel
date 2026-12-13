@@ -33,12 +33,7 @@ module hex {
     }
 
     // a hex digit's value, -1 for a byte that is none
-    digit: func(byte: s64) -> s64 {
-        if byte >= 48 && byte <= 57 { return byte - 48; }
-        if byte >= 97 && byte <= 102 { return byte - 87; }
-        if byte >= 65 && byte <= 70 { return byte - 55; }
-        -1
-    }
+    digit: func(byte: s64) -> s64 { to-digit(byte, 16).unwrap-or(-1) }
 
     @(private) written: func(bytes: list<u8> & readonly, digits: string) -> string {
         let out = buffer.buffer(bytes.len() * 2);

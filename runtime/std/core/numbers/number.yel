@@ -1,10 +1,24 @@
-// Numbers from text: an integer in decimal or another radix, signed (s64) or not (u64), and a
-// decimal float (f64). Each reads the whole text, a + or - before it allowed (but before an
-// unsigned one), and gives none for anything else: an empty text, a byte that is no digit,
-// whitespace, a number past its type's range (each type's bounds: integer.yel, s64.MAX). No prefix
-// (0x, 0b) is read: a radix says it.
+// Numbers: the lesser, the greater, one kept between two and one without its sign (min, max,
+// clamp, abs: s64s); and from text: an integer in decimal or another radix, signed (s64) or not
+// (u64), and a decimal float (f64). Each reads the whole text, a + or - before it allowed (but
+// before an unsigned one), and gives none for anything else: an empty text, a byte that is no
+// digit, whitespace, a number past its type's range (each type's bounds: integer.yel, s64.MAX). No
+// prefix (0x, 0b) is read: a radix says it.
 
 module number {
+    // the lesser and the greater of two integers
+    min: func(a: s64, b: s64) -> s64 { if b < a { b } else { a } }
+
+    max: func(a: s64, b: s64) -> s64 { if b > a { b } else { a } }
+
+    // value, made no less than lo and no greater than hi
+    clamp: func(value: s64, lo: s64, hi: s64) -> s64 {
+        if value < lo { lo } else if value > hi { hi } else { value }
+    }
+
+    // an integer without its sign (s64's least, which has no positive, as it is)
+    abs: func(value: s64) -> s64 { if value < 0 { -value } else { value } }
+
     // a decimal integer
     parse-int: func(text: string) -> option<s64> { parse-int-radix(text, 10) }
 

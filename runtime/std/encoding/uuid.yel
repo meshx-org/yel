@@ -83,7 +83,7 @@ module uuid {
                 if byte != 45 { return err("expected '-' at byte {index}"); }
                 continue;
             }
-            let digit = hex-digit(byte);
+            let digit = to-digit(byte, 16).unwrap-or(-1);
             if digit < 0 { return err("not a hex digit at byte {index}"); }
             if count < 16 {
                 high = (high << 4) | (digit as u64);
@@ -129,12 +129,5 @@ module uuid {
         let value: u64 = 0;
         for index in 0..8 { value = (value << 8) | (bytes[at + index] as u64); }
         value
-    }
-
-    @(private) hex-digit: func(byte: s64) -> s64 {
-        if byte >= 48 && byte <= 57 { return byte - 48; }
-        if byte >= 97 && byte <= 102 { return byte - 87; }
-        if byte >= 65 && byte <= 70 { return byte - 55; }
-        -1
     }
 }

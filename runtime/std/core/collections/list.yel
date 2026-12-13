@@ -1,6 +1,8 @@
-// Lists: their items (len, get and set: xs[i], push, pop), found, copied, sorted, and made of others
-// through a func (contains, slice, reverse and len are text's names too: which is meant is the first
-// argument's type). Written over memory.yel's intrinsics.
+// Lists: their items (len, get and set: xs[i], push, pop, last, insert, remove), found, copied,
+// sorted, and made of others through a func (contains, slice, tail, reverse, find, len and
+// is-empty are text's names too, remove and copy a map's: which is meant is the first argument's
+// type). Written over memory.yel's intrinsics, and what is added over list's own funcs (so the
+// interpreter runs it as it is).
 
 module list {
     // how many items xs has
@@ -47,6 +49,38 @@ module list {
         memory.item-at(xs, length - 1)
     }
 
+    // whether xs has no items
+    is-empty: func<T>(xs: list<T> & readonly) -> bool { xs.len() == 0 }
+
+    // the last item: a panic where xs is empty
+    last: func<T>(xs: list<T> & readonly) -> T {
+        if xs.len() == 0 { panic("last of an empty list"); }
+        xs[xs.len() - 1]
+    }
+
+    // more's items added at the end, in order
+    extend: func<T>(xs: list<T>, more: list<T> & readonly) {
+        let count = more.len();
+        for index in 0..count { xs.push(more[index]); }
+    }
+
+    // item put at index (0 to len), the items from there moved up one: a panic past the ends
+    insert: func<T>(xs: list<T>, index: s64, item: T) {
+        let length = xs.len();
+        if index < 0 || index > length { panic("index {index} out of range (length {length})"); }
+        xs.push(item);
+        for moved in 0..length - index { xs[length - moved] = xs[length - moved - 1]; }
+        xs[index] = item;
+    }
+
+    // the item at index taken out, the items after it moved down one: a panic past the ends
+    remove: func<T>(xs: list<T>, index: s64) -> T {
+        let item = xs[index];
+        for at in index..xs.len() - 1 { xs[at] = xs[at + 1]; }
+        xs.pop();
+        item
+    }
+
     // a panic for an index past a list's ends
     check-index: func(length: s64, index: s64) {
         if index < 0 || index >= length { panic("index {index} out of range (length {length})"); }
@@ -65,6 +99,28 @@ module list {
     slice: func<T>(xs: list<T>, from: s64, to: s64) -> list<T> {
         let out: list<T> = [];
         for i in from..to { out.push(xs[i]); }
+        out
+    }
+
+    // a new list of xs's items from from to the end (none past it)
+    tail: func<T>(xs: list<T> & readonly, from: s64) -> list<T> {
+        let out: list<T> = [];
+        let start = if from < 0 { 0 } else { from };
+        for index in start..xs.len() { out.push(xs[index]); }
+        out
+    }
+
+    // a new list of xs's items
+    copy: func<T>(xs: list<T> & readonly) -> list<T> {
+        let out: list<T> = [];
+        out.extend(xs);
+        out
+    }
+
+    // a new list of a's items, then b's
+    concat: func<T>(a: list<T> & readonly, b: list<T> & readonly) -> list<T> {
+        let out = copy(a);
+        out.extend(b);
         out
     }
 
@@ -119,6 +175,23 @@ module list {
         let out: list<U> = [];
         for x in xs { out.push(f(x)); }
         out
+    }
+
+    // the first item test holds for; none where it holds for none
+    find: func<T>(xs: list<T> & readonly, test: func(T) -> bool) -> option<T> {
+        // (by index, as get reads one: an item of a readonly list as it is)
+        for index in 0..xs.len() {
+            if test(xs[index]) { return some(xs[index]); }
+        }
+        none
+    }
+
+    // where the first item test holds for is; -1 for nowhere
+    find-index: func<T>(xs: list<T> & readonly, test: func(T) -> bool) -> s64 {
+        for index in 0..xs.len() {
+            if test(xs[index]) { return index; }
+        }
+        -1
     }
 
     any: func<T>(xs: list<T>, test: func(T) -> bool) -> bool {

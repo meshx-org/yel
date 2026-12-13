@@ -1,0 +1,264 @@
+// Files and paths. fs reads and writes files through std:filesystem (WASI's: a component's host,
+// natively std's own), each path in the working directory: the first preopen (natively ".", as
+// `wasmtime --dir .` gives it). paths takes paths apart and puts them together, as text.
+//
+// One of std's packages: from "std:fs" include fs, paths; then wait fs.read-text("a.txt"),
+// wait fs.write-text("out/b.txt", text), wait fs.entries("src"), paths.join("src", "main.yel").
+
+package std:fs@0.1.0;
+
+from "std:filesystem" include types, preopens;
+
+module fs {
+    // the working directory: the first preopen (the others let go); none where none is granted (a
+    // component run with no --dir)
+    working-dir: func() -> option<types.descriptor> {
+        let dirs = preopens.get-directories();
+        if dirs.len() == 0 { return none; }
+        for index in 1..dirs.len() { dirs[index].0.drop(); }
+        some(dirs[0].0)
+    }
+
+    // a file's bytes, as a string
+    read-text: async func(path: string) -> result<string, types.error-code> {
+        let root = match working-dir() {
+            some(dir) => dir,
+            none => { return err(types.error-code.access); }
+        };
+        let opened = wait root.open-at(
+            types.path-flags.symlink-follow,
+            path,
+            types.open-flags.create & types.open-flags.directory,
+            types.descriptor-flags.read,
+        );
+        root.drop();
+        match opened {
+            ok(file) => {
+                let (bytes, reading) = file.read-via-stream(0);
+                let out = buffer.buffer(65536);
+                loop {
+                    let chunk = wait streams.read-some(bytes, 65536);
+                    if chunk.len() == 0 { break; }
+                    out.push-bytes(chunk);
+                }
+                let ended = wait reading;
+                file.drop();
+                match ended {
+                    ok(_) => ok(out.to-string()),
+                    err(error) => err(error),
+                }
+            }
+            err(error) => err(error),
+        }
+    }
+
+    // a file written: made, or emptied first
+    write-text: async func(path: string, content: string) -> result<(), types.error-code> {
+        let root = match working-dir() {
+            some(dir) => dir,
+            none => { return err(types.error-code.access); }
+        };
+        let opened = wait root.open-at(
+            types.path-flags.symlink-follow,
+            path,
+            types.open-flags.create | types.open-flags.truncate,
+            types.descriptor-flags.write,
+        );
+        root.drop();
+        match opened {
+            ok(file) => {
+                let (bytes, out): tuple<stream<u8>, writer<u8>> = streams.stream-pair(65536);
+                let writing = file.write-via-stream(bytes, 0);
+                wait streams.write-all(out, content.bytes());
+                streams.close(out);
+                let ended = wait writing;
+                file.drop();
+                ended
+            }
+            err(error) => err(error),
+        }
+    }
+
+    // a directory's entries' names, sorted (so what is made of them does not depend on the system)
+    entries: async func(dir: string) -> result<list<string>, types.error-code> {
+        let root = match working-dir() {
+            some(found) => found,
+            none => { return err(types.error-code.access); }
+        };
+        let opened = wait root.open-at(
+            types.path-flags.symlink-follow,
+            dir,
+            types.open-flags.directory,
+            types.descriptor-flags.read,
+        );
+        root.drop();
+        match opened {
+            ok(found) => {
+                let (listed, reading) = found.read-directory();
+                let names: list<string> = [];
+                loop {
+                    match wait streams.read(listed) {
+                        some(entry) => names.push(entry.name),
+                        none => { break; }
+                    }
+                }
+                let ended = wait reading;
+                found.drop();
+                match ended {
+                    ok(_) => {
+                        names.sort({ one, other -> text.compare(one, other) < 0 });
+                        ok(names)
+                    }
+                    err(error) => err(error),
+                }
+            }
+            err(error) => err(error),
+        }
+    }
+
+    // whether something is at path
+    exists: async func(path: string) -> bool {
+        match working-dir() {
+            some(root) => {
+                let found = wait root.stat-at(types.path-flags.symlink-follow, path);
+                root.drop();
+                match found {
+                    ok(_) => true,
+                    err(_) => false,
+                }
+            }
+            none => false,
+        }
+    }
+
+    // whether path names a directory
+    is-dir: async func(path: string) -> bool {
+        match working-dir() {
+            some(root) => {
+                let found = wait root.stat-at(types.path-flags.symlink-follow, path);
+                root.drop();
+                match found {
+                    ok(stat) => stat.type == types.descriptor-type.directory,
+                    err(_) => false,
+                }
+            }
+            none => false,
+        }
+    }
+
+    // a directory made, with its parents (one that is there already is no error)
+    make-dirs: async func(dir: string) -> result<(), types.error-code> {
+        let root = match working-dir() {
+            some(found) => found,
+            none => { return err(types.error-code.access); }
+        };
+        let parts = dir.split("/");
+        let path = "";
+        for index in 0..parts.len() {
+            let part = parts[index];
+            // the first part as it is ("" for an absolute path's leading /)
+            path = if index == 0 { part } else { path + "/" + part };
+            if part != "" && part != "." && part != ".." {
+                match wait root.create-directory-at(path) {
+                    ok(_) => {}
+                    err(exist) => {}
+                    err(error) => {
+                        root.drop();
+                        return err(error);
+                    }
+                }
+            }
+        }
+        root.drop();
+        ok(())
+    }
+
+    // a file, or a directory and everything in it, taken away (nothing there: nothing done)
+    remove-all: async func(path: string) -> result<(), types.error-code> {
+        let is-directory = wait is-dir(path);
+        if is-directory {
+            match wait entries(path) {
+                ok(names) => {
+                    for name in names {
+                        match wait remove-all(path + "/" + name) {
+                            ok(_) => {}
+                            err(error) => { return err(error); }
+                        }
+                    }
+                }
+                err(error) => { return err(error); }
+            }
+        }
+        let root = match working-dir() {
+            some(found) => found,
+            none => { return err(types.error-code.access); }
+        };
+        let removed = if is-directory {
+            wait root.remove-directory-at(path)
+        } else {
+            wait root.unlink-file-at(path)
+        };
+        root.drop();
+        match removed {
+            ok(_) => ok(()),
+            err(no-entry) => ok(()),
+            err(error) => err(error),
+        }
+    }
+}
+
+module paths {
+    // the directory a path is in: what is before its last / ("/" for one at the root, "." for a
+    // path with no /)
+    dir-name: func(path: string) -> string {
+        match path.find-last("/") {
+            some(0) => "/",
+            some(slash) => path.substring(0, slash),
+            none => ".",
+        }
+    }
+
+    // a path's last part: what is after its last / (the whole path where it has none)
+    base-name: func(path: string) -> string {
+        match path.find-last("/") {
+            some(slash) => path.substring(slash + 1, path.len()),
+            none => path,
+        }
+    }
+
+    // a path's extension: what is after its last part's last . ("" where it has none, or only a
+    // leading one, as .gitignore)
+    extension: func(path: string) -> string {
+        let name = base-name(path);
+        match name.find-last(".") {
+            some(0) => "",
+            some(dot) => name.substring(dot + 1, name.len()),
+            none => "",
+        }
+    }
+
+    // more after base, a / between them (more as it is where it is absolute, or base is "")
+    join: func(base: string, more: string) -> string {
+        if base == "" || more.starts-with("/") { return more; }
+        if more == "" { return base; }
+        if base.ends-with("/") { base + more } else { base + "/" + more }
+    }
+
+    // a path with its . and x/.. steps taken out, and no / doubled or at its end (so one place is
+    // one path, however it is reached); "." for none left
+    clean: func(path: string) -> string {
+        let parts: list<string> = [];
+        let absolute = path.starts-with("/");
+        for part in path.split("/") {
+            if part == ".." && parts.len() > 0 && parts.last() != ".." {
+                parts.pop();
+            } else if part == ".." && absolute {
+                // (nothing above the root)
+            } else if part != "." && part != "" {
+                parts.push(part);
+            }
+        }
+        let joined = parts.join("/");
+        if absolute { "/" + joined } else if joined == "" { "." } else { joined }
+    }
+}

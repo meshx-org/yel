@@ -29,6 +29,24 @@ module json-tests {
         expect.equal(again("1 2"), "error: text after the value at byte 2");
     }
 
+    // a number as JSON shapes one: no lone -, no 01, a digit after . and in an exponent
+    @(test) reads-numbers-as-json-has-them: func() {
+        expect.equal(again("[0, -0, 10, -1.5, 2e10, 2E-3, 1.5e+2]"), "[0,-0,10,-1.5,2e10,2E-3,1.5e+2]");
+        expect.equal(again("[-]"), "error: a number needs a digit at byte 2");
+        expect.equal(again("[1-2]"), "error: expected ',' or ']' at byte 2");
+        expect.equal(again("[01]"), "error: expected ',' or ']' at byte 2");
+        expect.equal(again("[1.]"), "error: a number needs a digit after its . at byte 3");
+        expect.equal(again("[1e+]"), "error: a number needs a digit in its exponent at byte 4");
+    }
+
+    // a surrogate is half a char: a high one and a low one are one, either alone no char
+    @(test) reads-surrogates-in-pairs: func() {
+        expect.equal(again("\"\\ud83d\\ude00\""), "\"😀\"");
+        expect.equal(again("\"\\ud83dA\""), "error: a high surrogate with no low one after it at byte 7");
+        expect.equal(again("\"\\ud83d\\u0041\""), "error: a high surrogate with no low one after it at byte 13");
+        expect.equal(again("\"\\ude00\""), "error: a low surrogate with no high one before it at byte 7");
+    }
+
     @(test) looks-up-members: func() {
         let message = expect.ok(json.parse("\{\"id\": 7, \"params\": \{\"position\": \{\"line\": 3\}\}, \"name\": \"hover\"\}"));
         expect.equal(json.integer(json.member(message, "id")), some(7));

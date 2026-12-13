@@ -24,7 +24,7 @@ module streams {
     @c(name = "yel_writer_close") close: extern func<T>(w: writer<T>);
 
     // a stream no one reads any more: the host's end let go (the compiler's, where a local holding
-    // one is last used: compiler/ends.yel)
+    // one is last used: compiler/releases.yel)
     @c(name = "yel_stream_release") release-end: extern func<T>(s: stream<T>);
 
     // a stream and its writer, room for capacity items
