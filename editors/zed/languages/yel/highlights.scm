@@ -122,7 +122,6 @@
   function: (member_expression member: (identifier) @function.method))
 
 (case_pattern name: (identifier) @constructor)
-(case_pattern name: (member_expression member: (identifier) @constructor))
 (wildcard_pattern) @variable.special
 
 (attribute "@" @attribute)
