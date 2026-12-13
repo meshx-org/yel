@@ -1,0 +1,11 @@
+// ---
+// description: does not compile: an anonymous record type that names a field twice is an error, not a crash
+// features: [records]
+// negative: compile
+// error: 8:1: field y is written twice in { y: s32, y: s32 }
+// error: 10:5: field x is written twice in { x: s32, x: s32 }
+// ---
+type dup = { y: s32, y: s32 };
+main: func() {
+    let b: { x: s32, x: s32 } = { x: 1, };
+}

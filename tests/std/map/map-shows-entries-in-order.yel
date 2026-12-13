@@ -1,0 +1,21 @@
+// ---
+// description: a map shows its entries in the order their keys were first set, a removed one gone, an empty one as {}
+// features: [map]
+// ---
+from "std:testing" include expect;
+
+main: func() {
+    let m: map<string, list<s32>> = map.new();
+    expect.equal("{m:?}", "\{\}");
+    m.set("b", [1,]);
+    m.set("a", []);
+    m.set("c", [2, 3,]);
+    m.set("b", [4,]);
+    expect.equal("{m:?}", "\{\"b\": [4], \"a\": [], \"c\": [2, 3]\}");
+    m.remove("a");
+    expect.equal("{m:?}", "\{\"b\": [4], \"c\": [2, 3]\}");
+    let nested: map<s32, map<string, bool>> = map.new();
+    nested.set(1, map.new());
+    nested[1].set("yes", true);
+    expect.equal("{nested}", "\{1: \{\"yes\": true\}\}");
+}

@@ -664,9 +664,10 @@ module checker {
                     for case in declared-variant.cases { case.payload = known(checking, case.payload, "variant {declared-variant.name}", false); }
                 }
                 func-decl(function) => {
-                    // (one declared twice, told: its body is not the signature kept's, so unchecked)
+                    // (one declared twice, told: only the one kept is checked, its body against its
+                    // own signature, not a duplicate's body against the kept one's)
                     match checking.symbols.funcs.get(function.name) {
-                        some(sig) => { if sig.params.len() != function.params.len() { continue; } }
+                        some(sig) => { if sig.span != function.span { continue; } }
                         none => {}
                     }
                     check-crossings(checking, function);
@@ -4322,6 +4323,47 @@ module checker {
             let hseen: map<string, bool> = map.new();
             if holds-handles(checking, item, hseen) { crossing-call(checking, function); }
             check-crossing(checking, item, seen);
+            // (WIT has no recursive types: what lowers and lifts a value at the boundary would
+            // expand one forever)
+            match crossing-cycle(checking, item, [], map.new()) {
+                some(held) => type-error(checking, "{base-name(held)} holds itself, so it cannot cross WIT, which has no recursive types"),
+                none => {}
+            }
+        }
+    }
+
+    // the first named type a crossing type holds that holds itself (path: the named types being
+    // looked into; done: those found to hold none), else none. A resource crosses as a handle, so
+    // what it holds does not cross
+    crossing-cycle: func(checking: Checker, t0: Type, path: list<string>, done: map<string, bool>) -> option<string> {
+        let resolved = resolve(t0);
+        match resolved {
+            named(name) => {
+                let key = name-text(name);
+                if path.contains(key) { return some(key); }
+                if done.has(key) { return none; }
+                let parts: list<Type> = [];
+                if checking.symbols.records.has(name) && checking.symbols.records[name].value {
+                    parts = checking.symbols.records[name].field-types;
+                }
+                if checking.symbols.variants.has(name) {
+                    parts = checking.symbols.variants[name].cases.map({ case -> case.payload });
+                }
+                path.push(key);
+                let found: option<string> = none;
+                for part in parts { if found == none { found = crossing-cycle(checking, part, path, done); } }
+                path.pop();
+                done.set(key, true);
+                found
+            }
+            _ => {
+                let found: option<string> = none;
+                any-child(resolved, { item ->
+                    found = crossing-cycle(checking, item, path, done);
+                    found != none
+                });
+                found
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 // ---
-// description: a map shows as map and its length
+// description: a map shows as WAVE writes one: its entries, as {key: value}
 // features: [wave]
 // ---
 main: func() {

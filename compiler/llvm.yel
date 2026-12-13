@@ -3279,7 +3279,13 @@ module llvm {
         }
         if name == "value.list-length" { return some(cast(lowering, load-as(lowering, field-address(lowering, address(args[0]), ylist-type(compilation), 0), i64, word), i32, 0)); }
         if name == "value.list-items" { return some(number(load-as(lowering, field-address(lowering, address(args[0]), ylist-type(compilation), 3), pointer, word))); }
-        if name == "value.map-length" { return some(cast(lowering, load-as(lowering, field-address(lowering, address(args[0]), ymap-type(compilation), 0), i64, word), i32, 0)); }
+        if name == "value.map-entry-count" { return some(load-as(lowering, field-address(lowering, address(args[0]), ymap-type(compilation), 1), i64, word)); }
+        if name == "value.map-entry-hash" {
+            let hashes = load-as(lowering, field-address(lowering, address(args[0]), ymap-type(compilation), 7), pointer, word);
+            return some(load-as(lowering, item-address(lowering, hashes, i64, args[1]), i64, word));
+        }
+        if name == "value.map-keys" { return some(number(load-as(lowering, field-address(lowering, address(args[0]), ymap-type(compilation), 8), pointer, word))); }
+        if name == "value.map-values" { return some(number(load-as(lowering, field-address(lowering, address(args[0]), ymap-type(compilation), 9), pointer, word))); }
         if name == "value.hash-bits" { return some(c-function(lowering, "y_hash_bits", i64, [i64,], [args[0],])); }
         if name == "value.hash-mix" { return some(c-function(lowering, "y_hash_mix", i64, [i64, i64,], [args[0], args[1],])); }
         // streams between tasks (ystream: its items, room, whether closed, the reader and the
@@ -3623,7 +3629,10 @@ module llvm {
             char-type => { kind = "CHAR"; }
             string-type => { kind = "STRING"; }
             buffer-type => { kind = "BUFFER"; }
-            map-type(_) => { kind = "MAP"; }
+            map-type(mapped) => {
+                kind = "MAP";
+                parts = [some(mapped.key), some(mapped.value),];
+            }
             func-type(_) => { kind = "FUNC"; }
             future-type(_) => { kind = "FUTURE"; }
             seq-type(_) => { kind = "SEQ"; }

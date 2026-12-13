@@ -50,7 +50,9 @@ resource Built { doc: Doc, forced: bool, }
 // the file: its source and tokens; the tree's walk position
 // angled: each token's, whether it is inside a type's <...> (a comma there separates no items)
 // failed: its brackets do not match (the file is left as it is)
-resource Fmt { src: string, toks: list<Token>, pos: s64, angled: list<bool>, failed: bool, }
+// (built: each group's layout once made, by its opening token: a hugged call's last group is laid
+// out again for the hug, so without it each level of hugged groups would double the work)
+resource Fmt { src: string, toks: list<Token>, pos: s64, angled: list<bool>, failed: bool, built: map<s64, Built>, }
 
 // a printing step: the layout, its indentation, whether its group is flat, and (a hugged call's
 // last group) that it breaks
@@ -110,7 +112,7 @@ module fmt {
             embeds: map.new(),
             symbols: symbols(),
         };
-        let formatting: Fmt = { src: src, toks: [], pos: 0, angled: [], failed: false, };
+        let formatting: Fmt = { src: src, toks: [], pos: 0, angled: [], failed: false, built: map.new(), };
         let root = tree.root(grammar.parse-file(context, 0));
         let lines: list<s64> = [0,];
         for index in 0..src.len() { if src.byte-at(index) == 10 { lines.push(index + 1); } }
@@ -387,7 +389,16 @@ module fmt {
                 // a string over lines (a multiline one) ends the line it starts
                 { doc: Doc.text(written), forced: find-byte(written, 10) != none, }
             }
-            group(grouped) => group-doc(formatting, grouped),
+            group(grouped) => {
+                match formatting.built.get(grouped.open) {
+                    some(known) => known,
+                    none => {
+                        let made = group-doc(formatting, grouped);
+                        formatting.built.set(grouped.open, made);
+                        made
+                    }
+                }
+            }
         }
     }
 

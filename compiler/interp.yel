@@ -4512,7 +4512,13 @@ module interp {
             char(letter) => if display { "{letter}" } else { "{letter:?}" },
             text(contents) => if display { contents } else { "{contents:?}" },
             bytes(held-bytes) => if display { held-bytes.data.to-string() } else { "{held-bytes.data:?}" },
-            map(entries) => "map({entries.keys.len()})",
+            map(entries) => {
+                let shown-entries: list<string> = [];
+                for index in 0..entries.keys.len() {
+                    shown-entries.push("{shown(entries.keys[index], false)}: {shown(entries.values[index], false)}");
+                }
+                "\{" + shown-entries.join(", ") + "\}"
+            }
             func(_) => "<func>",
             seq(_) => "<seq>",
             future(_) => "<future>",

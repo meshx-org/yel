@@ -344,29 +344,17 @@ is-readonly: func(given: Type) -> bool {
 
 // a record type by its fields: in order of their names (one set of fields is one type)
 anon-record-of: func(fields: list<string>, types: list<Type>) -> Type {
-    let fs: list<string> = [];
-    let ts: list<Type> = [];
-    let taken: list<string> = [];
-    for step in 0..fields.len() {
-        let least = -1;
-        for index in 0..fields.len() {
-            if !contains(taken, fields[index])
-                && (least < 0 || text-less(fields[index], fields[least])) { least = index; }
-        }
-        taken.push(fields[least]);
-        fs.push(fields[least]);
-        ts.push(types[least]);
-    }
-    Type.anon-record({ fields: fs, types: ts, name: "", })
+    let order = name-order(fields);
+    Type.anon-record({ fields: order.map({ index -> fields[index] }), types: order.map({ index -> types[index] }), name: "", })
 }
 
-// whether a sorts before b, byte by byte
-text-less: func(one: string, other: string) -> bool {
-    let shorter = if one.len() < other.len() { one.len() } else { other.len() };
-    for index in 0..shorter {
-        if one.byte-at(index) != other.byte-at(index) { return one.byte-at(index) < other.byte-at(index); }
-    }
-    one.len() < other.len()
+// the indexes of names, in order of the names byte by byte (equal names in the order given, so a
+// name written twice, an error told elsewhere, is no trouble here)
+name-order: func(names: list<string>) -> list<s64> {
+    let order: list<s64> = [];
+    for index in 0..names.len() { order.push(index); }
+    order.sort({ one, other -> names[one].compare(names[other]) < 0 });
+    order
 }
 
 flatten-union: func(given: Type, out: list<Type>) {
@@ -409,22 +397,10 @@ kinds-union: func(reps: list<Type>) -> Type {
     shown-union(kinds, shown)
 }
 
-// the union of members (each shown as shown[index]), in order of how they show: each turn, the least not
-// taken (one type: itself)
+// the union of members (each shown as shown[index]), in order of how they show (one type: itself)
 shown-union: func(members: list<Type>, shown: list<string>) -> Type {
     if members.len() == 1 { return members[0]; }
-    let out: list<Type> = [];
-    let taken: list<string> = [];
-    for step in 0..members.len() {
-        let least = -1;
-        for index in 0..members.len() {
-            if !contains(taken, shown[index])
-                && (least < 0 || text-less(shown[index], shown[least])) { least = index; }
-        }
-        taken.push(shown[least]);
-        out.push(members[least]);
-    }
-    Type.union-type(out)
+    Type.union-type(name-order(shown).map({ index -> members[index] }))
 }
 
 // a union's members (another type: itself)

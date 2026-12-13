@@ -1,0 +1,10 @@
+// ---
+// description: does not compile: func f is declared twice, and only that is told (its second body is not checked against the first's parameter types)
+// features: [declarations,funcs]
+// negative: compile
+// error: 8:1: func f is declared twice
+// ---
+f: func(a: s32) -> s32 { a + 1 }
+f: func(a: string) -> string { a + "x" }
+
+main: func() {}

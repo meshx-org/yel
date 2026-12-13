@@ -977,7 +977,10 @@ module gen {
             char-type => { kind = "CHAR"; }
             string-type => { kind = "STRING"; }
             buffer-type => { kind = "BUFFER"; }
-            map-type(_) => { kind = "MAP"; }
+            map-type(mapped) => {
+                kind = "MAP";
+                parts = ["&" + type-desc(generator, mapped.key), "&" + type-desc(generator, mapped.value),];
+            }
             func-type(_) => { kind = "FUNC"; }
             future-type(_) => { kind = "FUTURE"; }
             seq-type(_) => { kind = "SEQ"; }
