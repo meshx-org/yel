@@ -1,0 +1,36 @@
+// ---
+// description: a resource is a map's key by which one it is: two with equal fields are two keys, one changed is still found, one in a cycle too, and so in a tuple key
+// features: [resources, maps]
+// ---
+from "std:testing" include expect;
+
+resource Node { id: s32, next: option<Node>, }
+
+main: func() {
+    let one: Node = { id: 1, next: none, };
+    let twin: Node = { id: 1, next: none, };
+    let seen: map<Node, string> = map.new();
+    seen.set(one, "one");
+    seen.set(twin, "twin");
+    expect.equal(seen.len(), 2);
+    expect.equal(seen[one], "one");
+    expect.equal(seen[twin], "twin");
+    // changed after it was set: the same key
+    one.id = 7;
+    expect.holds(seen.has(one));
+    // a cycle: one's next is other, other's next one
+    let other: Node = { id: 2, next: some(one), };
+    one.next = some(other);
+    seen.set(other, "other");
+    expect.equal(seen[other], "other");
+    expect.holds(seen.remove(twin));
+    expect.holds(!seen.has(twin));
+    expect.equal(seen.keys().len(), 2);
+    expect.equal(seen[one], "one");
+    let pairs: map<tuple<Node, s32>, s32> = map.new();
+    pairs.set((one, 1), 10);
+    pairs.set((twin, 1), 20);
+    expect.equal(pairs.len(), 2);
+    expect.equal(pairs[(one, 1)], 10);
+    expect.equal(pairs[(twin, 1)], 20);
+}

@@ -23,14 +23,9 @@ module repository {
 }
 
 module tree-tests {
-    @(private) every-file: async func() -> list<string> { wait repository.yel-files() }
-
     // a file's tokens, lexed whole
     @(private) lexed: async func(path: string, text: string) -> list<Token> {
-        let overlays: map<string, string> = map.new();
-        overlays.set(path, text);
-        let reading = analysis.context(path, overlays);
-        let source = wait diagnostics.read-source(reading, path);
+        let (reading, source) = wait read-in(path, text);
         lexer.lex-file(text, reading, source)
     }
 
@@ -38,7 +33,7 @@ module tree-tests {
     // in order, none overlapping, its span its line
     // and column, and nothing between two but whitespace and comments
     @(test) tokens-cover-every-file: async func() {
-        let files = wait every-file();
+        let files = wait repository.yel-files();
         expect.holds(files.len() > 100);
         for path in files {
             let text = expect.ok(wait diagnostics.read-file(path));
@@ -97,7 +92,7 @@ module tree-tests {
                     if at >= text.len() || text.byte-at(at) == 10 { break; }
                     at += 1;
                 }
-            } else if byte == 32 || byte == 9 || byte == 10 || byte == 13 {
+            } else if char.is-whitespace(byte) {
                 at += 1;
             } else {
                 return false;
@@ -117,7 +112,7 @@ module tree-tests {
 
     // every file of the repository parsed: its tree reads back as the file, byte for byte
     @(test) every-tree-reads-back: async func() {
-        for path in wait every-file() {
+        for path in wait repository.yel-files() {
             let text = expect.ok(wait diagnostics.read-file(path));
             let (reading, source) = wait read-in(path, text);
             let read = tree.green-text(grammar.parse-file(reading, source));

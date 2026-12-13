@@ -40,28 +40,34 @@ module opt {
         }
     }
 
-    // which funcs can collect (by C name): a fixed point, from none
+    // which funcs can collect (by C name): those that collect themselves (none of the yel funcs
+    // they call counted), and from them, their callers (each body read once)
     allocating-funcs: func(funcs: list<IrFunc>) -> map<Name, bool> {
         let allocating: map<Name, bool> = map.new();
         for function in funcs { allocating.set(function.name, false); }
-        for round in 0..1000 {
-            let changed = false;
-            for function in funcs {
-                if !allocating[function.name] && body-collects(function.body, allocating) {
-                    allocating.set(function.name, true);
-                    changed = true;
+        // the funcs a yel func's call is in, by the func called
+        let callers: map<Name, list<Name>> = map.new();
+        let todo: list<Name> = [];
+        for function in funcs {
+            for node in flatten(function.body) {
+                let made = value(node);
+                if collects(made, allocating) > 0 {
+                    todo.push(function.name);
+                } else if (made.fx & fx().call) != 0 {
+                    match made.kind {
+                        call(called) => callers.get-or-add(called.name, { -> [] }).push(function.name),
+                        _ => {}
+                    }
                 }
             }
-            if !changed { return allocating; }
         }
-        allocating
-    }
-
-    body-collects: func(body: list<Node>, allocating: map<Name, bool>) -> bool {
-        for node in flatten(body) {
-            if collects(value(node), allocating) > 0 { return true; }
+        loop {
+            if todo.len() == 0 { return allocating; }
+            let name = todo.pop();
+            if allocating[name] { continue; }
+            allocating.set(name, true);
+            todo.extend(callers.get-or(name, []));
         }
-        false
     }
 
     // which of a func's locals the collector must see: those holding a value (pointers or not: the

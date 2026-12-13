@@ -1,17 +1,22 @@
-// main.yel's analysis, tested (yelc test compiler): a program written in memory checked as the
+// analysis.yel's analysis, tested (yelc test compiler): a program written in memory checked as the
 // language server checks one (analysis.check, the file an overlay), and what a name there names:
 // its target, and the signature a hover shows of it
 
 from "std:testing" include expect;
 
 module analysis-tests {
-    // source checked as the file at test.yel: what the check found
+    // source checked as the file at test.yel: what the check found (no problems)
     @(private) checked: async func(source: string) -> analysis.Checked {
-        let overlays: map<string, string> = map.new();
-        overlays.set("test.yel", source);
-        let found = wait analysis.check(analysis.context("test.yel", overlays), "runtime/prelude.yel", []);
+        let found = wait checked-anyway(source);
         expect.equal(found.problems.len(), 0);
         found
+    }
+
+    // source checked as test.yel, whatever it finds (a file being written: errors and all)
+    @(private) checked-anyway: async func(source: string) -> analysis.Checked {
+        let overlays: map<string, string> = map.new();
+        overlays.set("test.yel", source);
+        wait analysis.check(analysis.context("test.yel", overlays), "runtime/prelude.yel", [])
     }
 
     // the target the name at line and col (from 1) names
@@ -57,13 +62,6 @@ main: func() {
             named-at(found, 5, 12).signature,
             "equal: func<T>(got: T, want: T, location: source-location = #caller-location)",
         );
-    }
-
-    // source checked as test.yel, whatever it finds (a file being written: errors and all)
-    @(private) checked-anyway: async func(source: string) -> analysis.Checked {
-        let overlays: map<string, string> = map.new();
-        overlays.set("test.yel", source);
-        wait analysis.check(analysis.context("test.yel", overlays), "runtime/prelude.yel", [])
     }
 
     // the outline: each declaration, its kind, and what is in it

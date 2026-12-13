@@ -14,8 +14,11 @@
 // gives up what it gives a started call): one never assigned is let go as such a local is.
 // Everything else is whoever has it's to let go (or the host's, once the component is done).
 
+// what end a type holds (end-kind): a stream's (its read end), a writer, a future's, or "" (none of
+// its own)
+type held-end = "stream" | "writer" | "future" | "";
+
 module gen {
-    // every func's such locals, let go where they are last used
     // the program's flow (escape.yel), what both the releases and the readonly and move checks
     // read
     flow-facts: func(
@@ -60,13 +63,14 @@ module gen {
         found
     }
 
+    // every func's such locals, let go where they are last used
     release-ends: func(generator: Gen, funcs: list<IrFunc>, facts: Facts) {
         let given = given-over(generator, funcs);
         for function in funcs {
             if facts.groups.has(function.name) {
                 let gr = facts.groups[function.name];
-                let start = intern("s" + function.c-name.tail(1));
-                let owned: list<bool> = if function.async && given.has(start) { given[start] } else { [] };
+                let start = intern(start-of(function.c-name));
+                let owned: list<bool> = if function.async { given.get-or(start, []) } else { [] };
                 for index in 0..function.locals.len() {
                     if owned-end(function, gr, index, owned) { release-local(generator, function, index); }
                 }
@@ -130,9 +134,9 @@ module gen {
                 assign(assigned) => {
                     match assigned.value.kind {
                         call(called) => {
-                            if starts-at(called.c-name, 0, "s_") {
+                            if called.c-name.starts-with("s_") {
                                 frames.set(assigned.dest, called.name);
-                                let before = if given.has(called.name) { given[called.name] } else { [] };
+                                let before = given.get-or(called.name, []);
                                 let each: list<bool> = [];
                                 for at in 0..called.args.len() {
                                     let own = match called.args[at].kind {
@@ -154,35 +158,43 @@ module gen {
     }
 
     // whether body itself (not a body it holds) assigns j
-    made-in: func(body: list<Node>, local-index: s64) -> bool {
-        for node in body {
+    made-in: func(body: list<Node>, local-index: s64) -> bool { body.any({ node -> assigns-local(node, local-index) }) }
+
+    // whether a statement is an assignment to the local (itself: not one in a body it holds)
+    assigns-local: func(node: Node, local-index: s64) -> bool {
+        match node.kind {
+            assign(assigned) => assigned.dest == local-index,
+            _ => false,
+        }
+    }
+
+    // the assignments in a body, the bodies it holds too
+    assignments: func(body: list<Node>) -> seq<AssignNode> {
+        for node in flatten(body) {
             match node.kind {
-                assign(assigned) => { if assigned.dest == local-index { return true; } }
+                assign(assigned) => { yield assigned; }
                 _ => {}
             }
         }
-        false
     }
 
     // whether j is read once, and each local it is a copy of (through any chain) once too: no
     // other name has its value after that read
     read-once: func(function: IrFunc, local-index: s64, read-counts: list<s64>) -> bool {
         if read-counts[local-index] != 1 { return false; }
-        for node in flatten(function.body) {
-            match node.kind {
-                assign(assigned) => {
-                    if assigned.dest == local-index {
-                        match assigned.value.kind {
-                            local(other) => { if other != local-index && !read-once(function, other, read-counts) { return false; } }
-                            _ => {}
-                        }
-                    }
+        for assigned in assignments(function.body) {
+            if assigned.dest == local-index {
+                match assigned.value.kind {
+                    local(other) => { if other != local-index && !read-once(function, other, read-counts) { return false; } }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         true
     }
+
+    // a func's start's C name, from its step's (u_<x>: s_<x>)
+    start-of: func(c-name: string) -> string { "s" + c-name.tail(1) }
 
     // the WIT funcs' wrappers by C name, and an async one's start
     wit-wrappers: func(generator: Gen) -> set<Name> {
@@ -190,7 +202,7 @@ module gen {
         for name in generator.wit-externs.keys() {
             let native = generator.funcs[name].c-name;
             out.add(intern(native));
-            out.add(intern("s" + native.tail(1)));
+            out.add(intern(start-of(native)));
         }
         out
     }
@@ -200,7 +212,7 @@ module gen {
     started-calls: func(node: Node, frames: map<s64, Name>, calls: map<Name, s64>, spawned: map<Name, s64>, taken: set<Name>) {
         match node.kind {
             call(called) => {
-                if starts-at(called.c-name, 0, "s_") { calls.set(called.name, calls.get-or(called.name, 0) + 1); }
+                if called.c-name.starts-with("s_") { calls.set(called.name, calls.get-or(called.name, 0) + 1); }
                 if called.c-name == "yel_async_spawn" && called.args.len() == 1 {
                     match called.args[0].kind {
                         local(local-index) => {
@@ -215,7 +227,7 @@ module gen {
             }
             func-ref(referred) => {
                 taken.add(referred.name);
-                if starts-at(referred.c-name, 0, "u_") { taken.add(intern("s" + referred.c-name.tail(1))); }
+                if referred.c-name.starts-with("u_") { taken.add(intern(start-of(referred.c-name))); }
             }
             _ => {}
         }
@@ -223,15 +235,10 @@ module gen {
     }
 
     // whether a local is a binding's (not one codegen made)
-    is-binding: func(function: IrFunc, local-index: s64) -> bool {
-        match function.locals[local-index].binding {
-            some(_) => true,
-            none => false,
-        }
-    }
+    is-binding: func(function: IrFunc, local-index: s64) -> bool { function.locals[local-index].binding.is-some() }
 
-    // what end a type holds: "stream", "writer", "future", or "" (none of its own)
-    end-kind: func(given: Type) -> string {
+    // what end a type holds
+    end-kind: func(given: Type) -> held-end {
         match resolve(given) {
             stream-type(streamed) => if streamed.writer { "writer" } else { "stream" },
             future-type(_) => "future",
@@ -265,12 +272,7 @@ module gen {
             }
         }
         let assigned = 0;
-        for node in flatten(function.body) {
-            match node.kind {
-                assign(assignment) => { if assignment.dest == local-index { assigned += 1; } }
-                _ => {}
-            }
-        }
+        for assignment in assignments(function.body) { if assignment.dest == local-index { assigned += 1; } }
         assigned == if param { 0 } else { 1 }
     }
 
@@ -279,12 +281,7 @@ module gen {
     users: func(function: IrFunc, local-index: s64) -> list<s64> {
         let out = [local-index,];
         let assigns: list<AssignNode> = [];
-        for node in flatten(function.body) {
-            match node.kind {
-                assign(assigned) => { if !is-binding(function, assigned.dest) { assigns.push(assigned); } }
-                _ => {}
-            }
-        }
+        for assigned in assignments(function.body) { if !is-binding(function, assigned.dest) { assigns.push(assigned); } }
         loop {
             let grew = false;
             for assigned in assigns {
@@ -318,13 +315,7 @@ module gen {
                 none => { return; }
             }
         };
-        let def = -1;
-        for index in 0..body.len() {
-            match body[index].kind {
-                assign(assigned) => { if assigned.dest == local-index && def < 0 { def = index; } }
-                _ => {}
-            }
-        }
+        let def = body.find-index({ node -> assigns-local(node, local-index) });
         let locals = users(function, local-index);
         let last = def;
         for index in def + 1..body.len() {
@@ -359,10 +350,7 @@ module gen {
     // the statement list the local is first assigned in
     defining-list: func(body: list<Node>, local-index: s64) -> option<list<Node>> {
         for node in body {
-            match node.kind {
-                assign(assigned) => { if assigned.dest == local-index { return some(body); } }
-                _ => {}
-            }
+            if assigns-local(node, local-index) { return some(body); }
             for index in 0..nested-count(node) {
                 match defining-list(nested-body(node, index), local-index) {
                     some(found) => { return some(found); }
@@ -405,22 +393,18 @@ module gen {
     // whether a statement is the local's release already (a writer's close, written)
     is-release: func(node: Node, local-index: s64) -> bool {
         match node.kind {
-            call(called) => {
-                if called.c-name != "yel_writer_close" && called.c-name != "yel_stream_release"
-                    && called.c-name != "yel_future_release" {
-                    return false;
+            call(called) => is-release-call(called.c-name) && called.args.any({ argument ->
+                match argument.kind {
+                    local(read-index) => read-index == local-index,
+                    _ => false,
                 }
-                for argument in called.args {
-                    match argument.kind {
-                        local(read-index) => { if read-index == local-index { return true; } }
-                        _ => {}
-                    }
-                }
-                false
-            }
+            }),
             _ => false,
         }
     }
+
+    // whether a call (by C name) lets an end go: a stream's or a future's released, a writer closed
+    is-release-call: func(c-name: string) -> bool { c-name is "yel_writer_close" | "yel_stream_release" | "yel_future_release" }
 
     // the runtime's release of the local's end (a generic extern's: its item's type first)
     release-node: func(generator: Gen, function: IrFunc, local-index: s64) -> Node {
@@ -433,7 +417,7 @@ module gen {
         let c-name = match end-kind(given) {
             "writer" => "yel_writer_close",
             "stream" => "yel_stream_release",
-            _ => "yel_future_release",
+            "future" | "" => "yel_future_release",
         };
         let arg: TypeArg = { ty: item, key: false, };
         type-arg-c(generator, c-name, 0, arg);

@@ -26,11 +26,11 @@ resource Var { local: s64, env: option<Env>, field: string, ty: Type, }
 // rec: the record's key, its fields known once the unit is built
 resource Env { rec: string, up: option<Env>, fields: list<string>, types: list<Type>, }
 
-// an environment a func holds in a local: one it made (up-value: its up, to store), or (a
-// closure's) the one it was made in, its first param
 // what a match arm's pattern binds: a name, its value
 resource PatternBinding { name: string, value: Node, mark: Mark, }
 
+// an environment a func holds in a local: one it made (up-value: its up, to store), or (a
+// closure's) the one it was made in, its first param
 resource EnvRef { env: Env, local: s64, up-value: option<Node>, }
 
 module gen {
@@ -196,13 +196,6 @@ module gen {
         coding.parent.and-then({ payload -> lookup(payload, name) })
     }
 
-    is-local: func(coding: Codegen, name: string) -> bool {
-        match lookup(coding, intern(name)) {
-            some(_) => true,
-            none => false,
-        }
-    }
-
     // a binding's value
     read-var: func(coding: Codegen, variable: Var) -> Node {
         match variable.env {
@@ -283,7 +276,7 @@ module gen {
                 let generator = coding.g;
                 let environment = reference.env;
                 let decl: RecordDecl = {
-                    span: { source: -1, line: 0, col: 0, end-line: 0, end-col: 0, },
+                    span: nowhere(),
                     scope: blank-scope(generator.file),
                     name: environment.rec,
                     fields: environment.fields,
@@ -316,45 +309,34 @@ module gen {
     // whether the expression names a variant, enum or flags type (Type in Type.case), not a local
     is-type: func(coding: Codegen, expression: Expr) -> bool {
         match expression.kind {
-            name(name) => (coding.g.symbols.variants.has(name) || coding.g.symbols.flags.has(name)) && !is-local(coding, name-text(name)),
+            name(name) => (coding.g.symbols.variants.has(name) || coding.g.symbols.flags.has(name)) && lookup(coding, name) == none,
             _ => false,
+        }
+    }
+
+    // a func's building begun: none of its body yet, its names in one scope (parent: the func a
+    // closure is made in)
+    new-codegen: func(generator: Gen, function: IrFunc, parent: option<Codegen>) -> Codegen {
+        {
+            g: generator,
+            f: function,
+            out: [],
+            scopes: [map.new(),],
+            chain: [],
+            parent: parent,
+            closures: 0,
+            span: nowhere(),
         }
     }
 
     // the func (a func of its own) built: g.subst holds its type arguments, when generic
     codegen-func: func(generator: Gen, function: Func, c-name: string) -> IrFunc {
-        let fn: IrFunc = {
-            key: function.name,
-            span: function.span,
-            c-name: c-name,
-            name: intern(c-name),
-            params: [],
-            locals: [],
-            body: [],
-            // a generator's frame holds the value it yields last
-            result: decl-type(generator, function.type-params, if function.is-generator { seq-item(function.result) } else { function.result }),
-            labels: 0,
-            rooted: [],
-            closure: false,
-            env-param: -1,
-            async: function.is-async || function.is-generator,
-            states: 0,
-            generator: function.is-generator,
-            void-result: false,
-            export-name: "",
-            build: "",
-            release: false,
-        };
-        let coding: Codegen = {
-            g: generator,
-            f: fn,
-            out: [],
-            scopes: [map.new(),],
-            chain: [],
-            parent: none,
-            closures: 0,
-            span: { source: -1, line: 0, col: 0, end-line: 0, end-col: 0, },
-        };
+        // a generator's frame holds the value it yields last
+        let returned = if function.is-generator { seq-item(function.result) } else { function.result };
+        let fn = new-func(function.name, function.span, c-name, decl-type(generator, function.type-params, returned));
+        fn.async = function.is-async || function.is-generator;
+        fn.generator = function.is-generator;
+        let coding = new-codegen(generator, fn, none);
         let unit = enter-unit(coding, function.unit);
         let stores: list<Node> = [];
         for index in 0..function.params.len() {
@@ -428,37 +410,9 @@ module gen {
         }
         coding.closures += 1;
         let c-name = "{coding.f.c-name}__c{coding.closures}";
-        let fn: IrFunc = {
-            key: c-name,
-            span: expression.span,
-            c-name: c-name,
-            name: intern(c-name),
-            params: [],
-            locals: [],
-            body: [],
-            result: rt,
-            labels: 0,
-            rooted: [],
-            closure: true,
-            env-param: -1,
-            async: false,
-            states: 0,
-            generator: false,
-            void-result: false,
-            export-name: "",
-            build: "",
-            release: false,
-        };
-        let inner: Codegen = {
-            g: generator,
-            f: fn,
-            out: [],
-            scopes: [map.new(),],
-            chain: [],
-            parent: some(coding),
-            closures: 0,
-            span: { source: -1, line: 0, col: 0, end-line: 0, end-col: 0, },
-        };
+        let fn = new-func(c-name, expression.span, c-name, rt);
+        fn.closure = true;
+        let inner = new-codegen(generator, fn, some(coding));
         let env = null-const();
         if coding.chain.len() > 0 {
             let outer = coding.chain.last().env;
@@ -505,11 +459,9 @@ module gen {
                     marks[index] = marks[index] + moved;
                     let read: list<s64> = [];
                     reads(nodes[index], read);
-                    let clash = false;
-                    for local in read { if contains-s32(written, local) { clash = true; } }
-                    if clash {
+                    if read.any({ local -> written.contains(local) }) {
                         let slot = new-local(coding, nodes[index].ty, "");
-                        insert(coding.out, marks[index], assign(slot, nodes[index]));
+                        coding.out.insert(marks[index], assign(slot, nodes[index]));
                         nodes[index] = local-node(coding, slot);
                         moved += 1;
                     }
@@ -519,21 +471,6 @@ module gen {
             marks.push(coding.out.len());
         }
         nodes
-    }
-
-    contains-s32: func(xs: list<s64>, wanted: s64) -> bool {
-        for item in xs { if item == wanted { return true; } }
-        false
-    }
-
-    insert: func(body: list<Node>, at: s64, node: Node) {
-        let by: list<Node> = [];
-        for index in 0..body.len() {
-            if index == at { by.push(node); }
-            by.push(body[index]);
-        }
-        if at >= body.len() { by.push(node); }
-        replace-body(body, by);
     }
 
     // an expression's value, each node made of it said to be where it is
@@ -558,9 +495,7 @@ module gen {
             tuple-lit(items) => {
                 let parts = gen-operands(coding, items);
                 let expression-type = expr-type(generator, expression);
-                let fields: list<string> = [];
-                for part in parts { fields.push(""); }
-                make(c-type(generator, expression-type), fields, parts, expression-type)
+                make(c-type(generator, expression-type), unnamed(parts), parts, expression-type)
             }
             bool-lit(flag) => bool-const(flag),
             unit => unit-const(),
@@ -588,78 +523,8 @@ module gen {
                 if name == intern("inf") || name == intern("nan") { return const(Constant.float(if name == intern("inf") { 1.0 / 0.0 } else { 0.0 / 0.0 }), expression-type); }
                 gen-case(coding, expression, name-text(name), none)
             }
-            interp(parts) => {
-                // a value of a type with a display func: that func's text
-                let displayed: list<Expr> = [];
-                for part in parts {
-                    match display-func(coding, part.ty) {
-                        some(key) => displayed.push({ kind: ExprKind.call({ name: key, args: [part,], type-args: [], name-span: nowhere(), }), span: part.span, ty: Type.string-type, }),
-                        none => displayed.push(part),
-                    }
-                }
-                // ("{x}" of a string: x itself, no buffer)
-                if displayed.len() == 1 {
-                    match expr-type(generator, displayed[0]) {
-                        string-type => { return gen-expr(coding, displayed[0]); }
-                        _ => {}
-                    }
-                }
-                let nodes = gen-operands(coding, displayed);
-                let formatters: list<Formatter> = [];
-                for part in displayed { formatters.push(display-fn(generator, expr-type(generator, part))); }
-                temp(coding, interp(nodes, formatters))
-            }
-            list-lit(items) => {
-                let lt = expr-type(generator, expression);
-                // a fixed-length list: a value struct of its items
-                match lt {
-                    fixed-list(_) => {
-                        let parts = gen-operands(coding, items);
-                        let fields: list<string> = [];
-                        for part in parts { fields.push(""); }
-                        return make(c-type(generator, lt), fields, parts, lt);
-                    }
-                    _ => {}
-                }
-                let it = match lt {
-                    list-type(item) => item,
-                    _ => Type.unit-type,
-                };
-                // (every item a constant: static data, one call copying it)
-                if items.len() > 0 {
-                    match static-list(coding, lt, items, false) {
-                        some(data) => {
-                            // (items holding no list: copied as they are; else each list in them too,
-                            // by the list's descriptor)
-                            if data.flat {
-                                scan-fn(generator, it);
-                                return temp(coding, runtime-call("y_list_of_data", [int-const(data.items.len(), Type.num("s64")), size-of(it), static-list-node(data), scan(it),], lt));
-                            }
-                            let desc = type-desc(generator, lt);
-                            return temp(coding, runtime-call("y_list_static", [static-list-node(data), descriptor-node(lt, desc),], lt));
-                        }
-                        none => {}
-                    }
-                }
-                let item = c-type(generator, it);
-                let values = gen-operands(coding, items);
-                let size = size-of(it);
-                scan-fn(generator, it);
-                if values.len() == 0 {
-                    return temp(coding, runtime-call("y_list_new", [int-const(0, Type.num("s64")), size, scan(it),], lt));
-                }
-                let fields: list<string> = [];
-                for value in values { fields.push(""); }
-                let items-c = make("{item}[]", fields, values, Type.unit-type);
-                temp(
-                    coding,
-                    runtime-call(
-                        "y_list_of",
-                        [int-const(values.len(), Type.num("s64")), size, items-c, scan(it),],
-                        lt,
-                    ),
-                )
-            }
+            interp(parts) => gen-interp(coding, parts),
+            list-lit(items) => gen-list-lit(coding, expression, items),
             binary(operation) => gen-binary(coding, expression, operation),
             unary(unary) => {
                 // -128 is an s8: a literal under a - may be a signed type's least value
@@ -704,80 +569,10 @@ module gen {
                 if is-result(generator, expression, method.name) && !generator.funcs.has(method.name) {
                     return result-val(coding, expression, method.name, some(gen-expr(coding, method.target)));
                 }
-                let args = [method.target,];
-                args.extend(method.args);
-                gen-call(coding, expression, method.name, args, method.type-args)
+                gen-call(coding, expression, method.name, method-args(method), method.type-args)
             }
-            field(pinned) => {
-                let expression-type = expr-type(generator, expression);
-                if is-type(coding, pinned.target) {
-                    let tn = expr-name(pinned.target);
-                    if generator.symbols.flags.has(intern(tn)) { return const(Constant.int(flag-bit(generator, tn, pinned.name)), expression-type); }
-                    return gen-case(coding, expression, pinned.name, none);
-                }
-                let base = gen-expr(coding, pinned.target);
-                let bt = expr-type(generator, pinned.target);
-                match bt {
-                    tuple-type(_) => { return load(base, ["f{pinned.name}",], false, expression-type, false); }
-                    // an anonymous record: a value, its field read where it is
-                    anon-record(_) => { return load(base, ["f_{mangle(pinned.name)}",], false, expression-type, false); }
-                    named(tn) => {
-                        if generator.symbols.flags.has(tn) {
-                            let bits = bin("&", bt, base, const(Constant.int(flag-bit(generator, name-text(tn), pinned.name)), bt));
-                            return bin("!=", expression-type, bits, int-const(0, bt));
-                        }
-                    }
-                    _ => {}
-                }
-                // a field of an observable resource: observe told it is read (and a call that
-                // changes what it holds, told of that: call-node)
-                match observed-field(generator, bt, pinned.name) {
-                    some(field) => {
-                        let object = pin(coding, base);
-                        add(coding, observe-call(generator, "access", registrar-node(object), field));
-                        if changes-in-place(expression-type) { generator.observed-reads.set(expression, { object: object, field: field, }); }
-                        return bind(coding, load(again(object), ["f_{mangle(pinned.name)}",], true, expression-type, true));
-                    }
-                    none => {}
-                }
-                bind(coding, load(base, ["f_{mangle(pinned.name)}",], true, expression-type, true))
-            }
-            record-lit(fields) => {
-                let exprs: list<Expr> = [];
-                for pinned in fields { exprs.push(pinned.value); }
-                let values = gen-operands(coding, exprs);
-                let expression-type = expr-type(generator, expression);
-                // an anonymous record: a value made of its fields
-                match expression-type {
-                    anon-record(_) => {
-                        let names: list<string> = [];
-                        for pinned in fields { names.push("f_" + mangle(pinned.name)); }
-                        return make(c-type(generator, expression-type), names, values, expression-type);
-                    }
-                    _ => {}
-                }
-                let rn = match expression-type {
-                    named(record-name) => record-name,
-                    _ => intern(""),
-                };
-                let allocated = temp(coding, alloc("R_" + mangle(name-text(rn)), name-text(rn), true, trace-fn(generator, rn), expression-type));
-                for index in 0..fields.len() {
-                    add(
-                        coding,
-                        store(
-                            load(allocated, ["f_{mangle(fields[index].name)}",], true, values[index].ty, true),
-                            values[index],
-                        ),
-                    );
-                }
-                // an observable resource's registrar, made with it
-                if generator.symbols.records.has(rn) && generator.symbols.records[rn].observable {
-                    let count = int-const(observed-count(generator.symbols.records[rn]), Type.num("u32"));
-                    let registrar = temp(coding, std-call(generator, "yel:std/observe.registrar", [count,], observers-type()));
-                    add(coding, store(load(allocated, ["f_" + mangle(observers-field()),], true, observers-type(), true), registrar));
-                }
-                allocated
-            }
+            field(pinned) => gen-field(coding, expression, pinned),
+            record-lit(fields) => gen-record-lit(coding, expression, fields),
             match-expr(match-expression) => gen-match(coding, match-expression, true, expr-type(generator, expression)),
             closure(cl) => gen-closure(coding, expression, cl),
             cast(casting) => gen-cast(coding, expression, casting),
@@ -805,33 +600,7 @@ module gen {
                 gen-type(generator, widened.ty),
             ),
             // x as? T: some(x as the narrower type) where its pattern's checks hold, else none
-            try-as(try-as) => {
-                let (value, test) = tested(coding, try-as);
-                let expression-type = expr-type(generator, expression);
-                let inner = match expression-type {
-                    option-type(item) => item,
-                    _ => expression-type,
-                };
-                let found = make(c-type(generator, expression-type), ["", "",], [
-                    bool-const(true),
-                    represent-as(coding, value, expr-type(generator, try-as.value), inner),
-                ], expression-type,);
-                match test {
-                    none => found,
-                    some(test) => {
-                        let slot = new-local(coding, expression-type, "");
-                        add(
-                            coding,
-                            if-stmt(
-                                test,
-                                [assign(slot, found),],
-                                [assign(slot, zero-const(expression-type)),],
-                            ),
-                        );
-                        local-node(coding, slot)
-                    }
-                }
-            }
+            try-as(try-as) => gen-try-as(coding, expression, try-as),
             // x is T: the checks of its pattern (none: it always is)
             is-test(is-test) => {
                 let (_, test) = tested(coding, is-test);
@@ -849,6 +618,191 @@ module gen {
             block(block) => gen-block(coding, block, true),
         }
     }
+
+    // an interpolation: its parts' texts joined, each by its display func, its formatter
+    gen-interp: func(coding: Codegen, parts: list<Expr>) -> Node {
+        let generator = coding.g;
+        // a value of a type with a display func: that func's text
+        let displayed: list<Expr> = [];
+        for part in parts {
+            match display-func(coding, part.ty) {
+                some(key) => displayed.push({ kind: ExprKind.call({ name: key, args: [part,], type-args: [], name-span: nowhere(), }), span: part.span, ty: Type.string-type, }),
+                none => displayed.push(part),
+            }
+        }
+        // ("{x}" of a string: x itself, no buffer)
+        if displayed.len() == 1 {
+            match expr-type(generator, displayed[0]) {
+                string-type => { return gen-expr(coding, displayed[0]); }
+                _ => {}
+            }
+        }
+        let nodes = gen-operands(coding, displayed);
+        let formatters = displayed.map({ part -> display-fn(generator, expr-type(generator, part)) });
+        temp(coding, interp(nodes, formatters))
+    }
+
+    // the fields of a value struct made in order (make's: none named)
+    unnamed: func(parts: list<Node>) -> list<string> { parts.map({ _ -> "" }) }
+
+    // a list literal: a fixed-length list's value struct of its items, else a list (static data
+    // copied where every item is a constant)
+    gen-list-lit: func(coding: Codegen, expression: Expr, items: list<Expr>) -> Node {
+        let generator = coding.g;
+        let lt = expr-type(generator, expression);
+        // a fixed-length list: a value struct of its items
+        match lt {
+            fixed-list(_) => {
+                let parts = gen-operands(coding, items);
+                return make(c-type(generator, lt), unnamed(parts), parts, lt);
+            }
+            _ => {}
+        }
+        let it = match lt {
+            list-type(item) => item,
+            _ => Type.unit-type,
+        };
+        // (every item a constant: static data, one call copying it)
+        if items.len() > 0 {
+            match static-list(coding, lt, items, false) {
+                some(data) => {
+                    // (items holding no list: copied as they are; else each list in them too,
+                    // by the list's descriptor)
+                    if data.flat {
+                        scan-fn(generator, it);
+                        return temp(coding, runtime-call("y_list_of_data", [int-const(data.items.len(), Type.num("s64")), size-of(it), static-list-node(data), scan(it),], lt));
+                    }
+                    let desc = type-desc(generator, lt);
+                    return temp(coding, runtime-call("y_list_static", [static-list-node(data), descriptor-node(lt, desc),], lt));
+                }
+                none => {}
+            }
+        }
+        let item = c-type(generator, it);
+        let values = gen-operands(coding, items);
+        let size = size-of(it);
+        scan-fn(generator, it);
+        if values.len() == 0 {
+            return temp(coding, runtime-call("y_list_new", [int-const(0, Type.num("s64")), size, scan(it),], lt));
+        }
+        let items-c = make("{item}[]", unnamed(values), values, Type.unit-type);
+        temp(
+            coding,
+            runtime-call(
+                "y_list_of",
+                [int-const(values.len(), Type.num("s64")), size, items-c, scan(it),],
+                lt,
+            ),
+        )
+    }
+
+    // a field read: a flag of a flags type, a case without a payload, a tuple's or an anonymous
+    // record's part where it is, a flags value's flag, a record's field through its pointer
+    gen-field: func(coding: Codegen, expression: Expr, pinned: Field) -> Node {
+        let generator = coding.g;
+        let expression-type = expr-type(generator, expression);
+        if is-type(coding, pinned.target) {
+            let tn = expr-name(pinned.target);
+            if generator.symbols.flags.has(intern(tn)) { return const(Constant.int(flag-bit(generator, tn, pinned.name)), expression-type); }
+            return gen-case(coding, expression, pinned.name, none);
+        }
+        let base = gen-expr(coding, pinned.target);
+        let bt = expr-type(generator, pinned.target);
+        match bt {
+            tuple-type(_) => { return load(base, ["f{pinned.name}",], false, expression-type, false); }
+            // an anonymous record: a value, its field read where it is
+            anon-record(_) => { return load(base, ["f_{mangle(pinned.name)}",], false, expression-type, false); }
+            named(tn) => {
+                if generator.symbols.flags.has(tn) {
+                    let bits = bin("&", bt, base, const(Constant.int(flag-bit(generator, name-text(tn), pinned.name)), bt));
+                    return bin("!=", expression-type, bits, int-const(0, bt));
+                }
+            }
+            _ => {}
+        }
+        // a field of an observable resource: observe told it is read (and a call that
+        // changes what it holds, told of that: call-node)
+        match observed-field(generator, bt, pinned.name) {
+            some(field) => {
+                let object = pin(coding, base);
+                add(coding, observe-call(generator, "access", registrar-node(object), field));
+                if changes-in-place(expression-type) { generator.observed-reads.set(expression, { object: object, field: field, }); }
+                return bind(coding, load(again(object), ["f_{mangle(pinned.name)}",], true, expression-type, true));
+            }
+            none => {}
+        }
+        bind(coding, load(base, ["f_{mangle(pinned.name)}",], true, expression-type, true))
+    }
+
+    // a record literal: an anonymous record's value made of its fields, else a record's object
+    // made and its fields stored (an observable resource's registrar made with it)
+    gen-record-lit: func(coding: Codegen, expression: Expr, fields: list<FieldInit>) -> Node {
+        let generator = coding.g;
+        let values = gen-operands(coding, fields.map({ pinned -> pinned.value }));
+        let expression-type = expr-type(generator, expression);
+        // an anonymous record: a value made of its fields
+        match expression-type {
+            anon-record(_) => {
+                let names = fields.map({ pinned -> "f_" + mangle(pinned.name) });
+                return make(c-type(generator, expression-type), names, values, expression-type);
+            }
+            _ => {}
+        }
+        let rn = match expression-type {
+            named(record-name) => record-name,
+            _ => intern(""),
+        };
+        let allocated = temp(coding, alloc("R_" + mangle(name-text(rn)), name-text(rn), true, trace-fn(generator, rn), expression-type));
+        for index in 0..fields.len() {
+            add(
+                coding,
+                store(
+                    load(allocated, ["f_{mangle(fields[index].name)}",], true, values[index].ty, true),
+                    values[index],
+                ),
+            );
+        }
+        // an observable resource's registrar, made with it
+        if generator.symbols.records.has(rn) && generator.symbols.records[rn].observable {
+            let count = int-const(observed-count(generator.symbols.records[rn]), Type.num("u32"));
+            let registrar = temp(coding, std-call(generator, "yel:std/observe.registrar", [count,], observers-type()));
+            add(coding, store(load(allocated, ["f_" + mangle(observers-field()),], true, observers-type(), true), registrar));
+        }
+        allocated
+    }
+
+    // x as? T: some(x as the narrower type) where its pattern's checks hold, else none
+    gen-try-as: func(coding: Codegen, expression: Expr, try-as: IsTest) -> Node {
+        let generator = coding.g;
+        let (value, test) = tested(coding, try-as);
+        let expression-type = expr-type(generator, expression);
+        let inner = match expression-type {
+            option-type(item) => item,
+            _ => expression-type,
+        };
+        let found = make(c-type(generator, expression-type), ["", "",], [
+            bool-const(true),
+            represent-as(coding, value, expr-type(generator, try-as.value), inner),
+        ], expression-type,);
+        match test {
+            none => found,
+            some(test) => {
+                let slot = new-local(coding, expression-type, "");
+                add(
+                    coding,
+                    if-stmt(
+                        test,
+                        [assign(slot, found),],
+                        [assign(slot, zero-const(expression-type)),],
+                    ),
+                );
+                local-node(coding, slot)
+            }
+        }
+    }
+
+    // a method call's arguments: its target, then the rest
+    method-args: func(method: Method) -> list<Expr> { concat([method.target,], method.args) }
 
     // a case of e's type (a variant or enum), with its payload (or none)
     gen-case: func(coding: Codegen, expression: Expr, case-name: string, payload: option<Node>) -> Node {
@@ -902,15 +856,10 @@ module gen {
     // whether two values of type t are equal: an option, result, tuple or case by what it holds,
     // a list, map or record by identity
     eq-node: func(generator: Gen, given: Type, left: Node, right: Node) -> Node {
+        if by-parts(generator, given) { return pure-call(eq-fn(generator, given), [left, right,], Type.bool-type); }
         match given {
             string-type => std-call(generator, "yel:std/text.equal", [left, right,], Type.bool-type),
             unit-type => bool-const(true),
-            option-type(_) => pure-call(eq-fn(generator, given), [left, right,], Type.bool-type),
-            result-type(_) => pure-call(eq-fn(generator, given), [left, right,], Type.bool-type),
-            tuple-type(_) => pure-call(eq-fn(generator, given), [left, right,], Type.bool-type),
-            union-type(_) => pure-call(eq-fn(generator, given), [left, right,], Type.bool-type),
-            anon-record(_) => pure-call(eq-fn(generator, given), [left, right,], Type.bool-type),
-            fixed-list(_) => pure-call(eq-fn(generator, given), [left, right,], Type.bool-type),
             // the same func, made in the same environment
             func-type(_) => bin(
                 "&&",
@@ -928,11 +877,6 @@ module gen {
                     load(right, ["env",], false, Type.address-type, false),
                 ),
             ),
-            named(name) => if named-kind(generator, name) == "variant" {
-                pure-call(eq-fn(generator, given), [left, right,], Type.bool-type)
-            } else {
-                bin("==", Type.bool-type, left, right)
-            },
             _ => bin("==", Type.bool-type, left, right),
         }
     }
@@ -1223,8 +1167,10 @@ module gen {
         let expression-type = expr-type(generator, expression);
         match expression.kind {
             name(name) => {
-                let looked = lookup(coding, name);
-                if found(looked) { return var-place(coding, binding(looked)); }
+                match lookup(coding, name) {
+                    some(variable) => { return var-place(coding, variable); }
+                    none => {}
+                }
                 if generator.symbols.globals.has(name-text(name)) { return global-node(name-text(name), expression-type); }
                 gen-expr(coding, expression)
             }
@@ -1280,18 +1226,18 @@ module gen {
                     gen-expr(coding, args[0])
                 }
             }
-            name(called) => {
-                let fv = lookup(coding, called);
-                if name == "~set" && found(fv) { var-place(coding, binding(fv)) }
+            name(called) => match lookup(coding, called) {
+                some(variable) => if name == "~set" { var-place(coding, variable) } else { gen-expr(coding, args[0]) },
                 // a global's: set in it
-                else if name == "~set" && generator.symbols.globals.has(name-text(called)) { global-node(name-text(called), lt) }
-                else { gen-expr(coding, args[0]) }
-            }
+                none => if name == "~set" && generator.symbols.globals.has(name-text(called)) {
+                    global-node(name-text(called), lt)
+                } else {
+                    gen-expr(coding, args[0])
+                },
+            },
             _ => gen-expr(coding, args[0]),
         };
-        let rest: list<Expr> = [];
-        for index in 1..args.len() { rest.push(args[index]); }
-        let values = gen-operands(coding, rest);
+        let values = gen-operands(coding, args.tail(1));
         let index = pure-call("y_bound", [values[0], int-const(len, s64),], s64);
         let place = list-get(base, index, c-type(generator, item), item, true);
         if name == "~at" { return bind(coding, place); }
@@ -1307,21 +1253,22 @@ module gen {
             if-else(if-else) => { gen-if(coding, if-else, false, Type.unit-type); }
             match-expr(match-expression) => { gen-match(coding, match-expression, false, Type.unit-type); }
             block(block) => { gen-block(coding, block, false); }
-            call(call) => {
-                let fv = lookup(coding, intern(call.name));
-                if found(fv) {
-                    let callee = pin(coding, read-var(coding, binding(fv)));
+            call(call) => match lookup(coding, intern(call.name)) {
+                some(variable) => {
+                    let callee = pin(coding, read-var(coding, variable));
                     add(coding, call-ref(callee, gen-operands(coding, call.args), expr-type(generator, expression)));
-                } else if generator.funcs.has(call.name) {
-                    add(coding, call-node(coding, call.name, call.args, call.type-args, expr-type(generator, expression)));
                 }
-                else { gen-expr(coding, expression); }
-            }
+                none => {
+                    if generator.funcs.has(call.name) {
+                        add(coding, call-node(coding, call.name, call.args, call.type-args, expr-type(generator, expression)));
+                    } else {
+                        gen-expr(coding, expression);
+                    }
+                }
+            },
             method(method) => {
                 if !is-type(coding, method.target) && generator.funcs.has(method.name) {
-                    let args = [method.target,];
-                    args.extend(method.args);
-                    add(coding, call-node(coding, method.name, args, method.type-args, expr-type(generator, expression)));
+                    add(coding, call-node(coding, method.name, method-args(method), method.type-args, expr-type(generator, expression)));
                 } else {
                     gen-expr(coding, expression);
                 }
@@ -1370,17 +1317,11 @@ module gen {
         let vt = expr-type(generator, matched.value);
         let subject = temp(coding, gen-expr(coding, matched.value));
         let result = if keep { new-local(coding, ty, "") } else { -1 };
+        // (a guard leaves by the match's label)
         let label = -1;
-        for arm in matched.arms {
-            match arm.guard {
-                some(_) => {
-                    if label < 0 {
-                        label = coding.f.labels;
-                        coding.f.labels += 1;
-                    }
-                }
-                none => {}
-            }
+        if matched.arms.any({ arm -> arm.guard != none }) {
+            label = coding.f.labels;
+            coding.f.labels += 1;
         }
         let saved = coding.out;
         // each arm: its test (none: it always fits), and its body
@@ -1393,10 +1334,7 @@ module gen {
             tests.push(all-of(checks));
             coding.out = [];
             coding.scopes.push(map.new());
-            for bound in binds {
-                let variable = declare(coding, bound.value.ty, bound.name, bound.mark);
-                add(coding, write-var(coding, variable, bound.value));
-            }
+            bind-all(coding, binds);
             let outer = coding.out;
             let guard: option<Node> = none;
             match arm.guard {
@@ -1435,11 +1373,7 @@ module gen {
         let chain: list<Node> = [unreachable-stmt(subject, debug-fn(generator, vt)),];
         for position in 0..matched.arms.len() {
             let index = matched.arms.len() - 1 - position;
-            let guarded = match matched.arms[index].guard {
-                some(_) => true,
-                none => false,
-            };
-            if guarded {
+            if matched.arms[index].guard != none {
                 let next = match tests[index] {
                     none => bodies[index],
                     some(test) => [if-stmt(test, bodies[index], []),],
@@ -1458,6 +1392,14 @@ module gen {
             for variable in chain { add(coding, variable); }
         }
         if keep { local-node(coding, result) } else { unit-const() }
+    }
+
+    // what a pattern binds, each declared and given its value
+    bind-all: func(coding: Codegen, binds: list<PatternBinding>) {
+        for bound in binds {
+            let variable = declare(coding, bound.value.ty, bound.name, bound.mark);
+            add(coding, write-var(coding, variable, bound.value));
+        }
     }
 
     // a value of type from as type to, where one holds a union of kinds (types as sets): a
@@ -1490,11 +1432,7 @@ module gen {
         };
         let exprs: list<Expr> = match expression.kind {
             call(call) => call.args,
-            method(method) => {
-                let all: list<Expr> = [method.target,];
-                all.extend(method.args);
-                all
-            }
+            method(method) => method-args(method),
             _ => [],
         };
         let args = gen-operands(coding, exprs);
@@ -1610,7 +1548,6 @@ module gen {
         }
     }
 
-    // the checks, all of them (none: there are none)
     // the tested value (bound once) and the checks of its pattern (none: it always matches)
     tested: func(coding: Codegen, test: IsTest) -> tuple<Node, option<Node>> {
         let value = bind(coding, gen-expr(coding, test.value));
@@ -1623,6 +1560,7 @@ module gen {
         (value, all-of(checks))
     }
 
+    // the checks, all of them (none: there are none)
     all-of: func(checks: list<Node>) -> option<Node> {
         if checks.len() == 0 { return none; }
         let out = checks[0];
@@ -1705,17 +1643,14 @@ module gen {
                     bin(if field.inclusive { "<=" } else { "<" }, bool-t, subject, gen-expr(coding, field.hi))
                 );
             }
-            name(pn) => {
-                if pn.kind == "case" { case-test(coding, pn.name, Pattern.wild, subject, subject-type, checks, binds); }
-                else if pn.kind == "const" {
-                    match pn.value {
-                        some(environment) => checks.push(eq-node(generator, subject-type, subject, gen-expr(coding, environment))),
-                        none => {}
-                    }
-                } else {
-                    binds.push({ name: pn.name, value: subject, mark: pn.mark, });
-                }
-            }
+            name(pn) => match pn.kind {
+                "case" => case-test(coding, pn.name, Pattern.wild, subject, subject-type, checks, binds),
+                "const" => match pn.value {
+                    some(constant) => checks.push(eq-node(generator, subject-type, subject, gen-expr(coding, constant))),
+                    none => {}
+                },
+                "" | "bind" => binds.push({ name: pn.name, value: subject, mark: pn.mark, }),
+            },
             case(pc) => case-test(coding, pc.name, pc.sub, subject, subject-type, checks, binds),
             record(pr) => {
                 // a declared record's fields through its pointer, an anonymous one's in it
@@ -1742,23 +1677,18 @@ module gen {
                         }
                         // ...rest: an anonymous record of the fields not named
                         if pr.rest != "" {
+                            let rest-fields: list<string> = [];
                             let names: list<string> = [];
                             let ts: list<Type> = [];
                             let parts: list<Node> = [];
                             for position in 0..record-shape.fields.len() {
-                                if !contains(pr.fields, record-shape.fields[position]) {
+                                let name = record-shape.fields[position];
+                                if !contains(pr.fields, name) {
                                     let ft = gen-type(generator, record-shape.types[position]);
-                                    names.push("f_" + mangle(record-shape.fields[position]));
+                                    rest-fields.push(name);
+                                    names.push("f_" + mangle(name));
                                     ts.push(ft);
-                                    parts.push(
-                                        load(subject, ["f_{mangle(record-shape.fields[position])}",], arrow, ft, false)
-                                    );
-                                }
-                            }
-                            let rest-fields: list<string> = [];
-                            for position in 0..record-shape.fields.len() {
-                                if !contains(pr.fields, record-shape.fields[position]) {
-                                    rest-fields.push(record-shape.fields[position]);
+                                    parts.push(load(subject, ["f_{mangle(name)}",], arrow, ft, false));
                                 }
                             }
                             let rt = Type.anon-record({ fields: rest-fields, types: ts, name: "", });
@@ -1824,15 +1754,14 @@ module gen {
         match pattern {
             literal(literal) => { return kind-index(generator, expr-type(generator, literal), ks); }
             range(range) => { return kind-index(generator, expr-type(generator, range.lo), ks); }
-            name(pn) => {
-                if pn.kind == "case" { return case-kind(pn.name, ks, generator); }
-                if pn.kind == "const" {
-                    match pn.value {
-                        some(environment) => { return kind-index(generator, expr-type(generator, environment), ks); }
-                        none => {}
-                    }
-                }
-            }
+            name(pn) => match pn.kind {
+                "case" => { return case-kind(pn.name, ks, generator); }
+                "const" => match pn.value {
+                    some(constant) => { return kind-index(generator, expr-type(generator, constant), ks); }
+                    none => {}
+                },
+                "" | "bind" => {}
+            },
             case(pc) => { return case-kind(pc.name, ks, generator); }
             // the record kind with every field the pattern names (the checker saw one does)
             record(pr) => {
@@ -1953,66 +1882,11 @@ module gen {
                     let checks: list<Node> = [];
                     let binds: list<PatternBinding> = [];
                     pattern-test(coding, let-pattern.pattern, value, expr-type(generator, let-pattern.value), checks, binds);
-                    for bound in binds {
-                        let variable = declare(coding, bound.value.ty, bound.name, bound.mark);
-                        add(coding, write-var(coding, variable, bound.value));
-                    }
+                    bind-all(coding, binds);
                 }
                 return-stmt(value) => { add(coding, return-stmt(gen-expr(coding, value))); }
-                // x op= v: x read first, then v (left to right, as xs[i] op= v and every call's
-                // arguments)
-                assign(assignment) => {
-                    let at = expr-type(generator, assignment.value);
-                    let named = lookup(coding, assignment.name);
-                    // a global's (no local hides it: the checker named it by its key)
-                    if !found(named) && generator.symbols.globals.has(name-text(assignment.name)) {
-                        let gt = gen-type(generator, generator.symbols.globals[name-text(assignment.name)].ty);
-                        if assignment.op == "=" { add(coding, store(global-node(name-text(assignment.name), gt), bind(coding, gen-expr(coding, assignment.value)))); }
-                        else {
-                            let now = temp(coding, global-node(name-text(assignment.name), gt));
-                            let value = gen-expr(coding, assignment.value);
-                            add(coding, store(global-node(name-text(assignment.name), gt), bind(coding, arith(at, from-byte(assignment.op.byte-at(0)), now, value, at))));
-                        }
-                    } else {
-                        let variable = binding(named);
-                        if assignment.op == "=" { add(coding, write-var(coding, variable, gen-expr(coding, assignment.value))); }
-                        else {
-                            let now = temp(coding, read-var(coding, variable));
-                            let value = gen-expr(coding, assignment.value);
-                            add(coding, write-var(coding, variable, arith(at, from-byte(assignment.op.byte-at(0)), now, value, at)));
-                        }
-                    }
-                }
-                assign-field(field-assignment) => {
-                    let at = expr-type(generator, field-assignment.value);
-                    let path = ["f_{mangle(field-assignment.name)}",];
-                    // a record's (a value's) field: set where the record is (its local, a global, the
-                    // field of what holds it)
-                    if is-value(expr-type(generator, field-assignment.target)) {
-                        let place = load(value-place(coding, field-assignment.target), path, false, at, true);
-                        if field-assignment.op == "=" { add(coding, store(place, bind(coding, gen-expr(coding, field-assignment.value)))); }
-                        else {
-                            let cur = temp(coding, place);
-                            let value = gen-expr(coding, field-assignment.value);
-                            add(coding, store(place, bind(coding, arith(at, from-byte(field-assignment.op.byte-at(0)), cur, value, at))));
-                        }
-                        continue;
-                    }
-                    let tt = expr-type(generator, field-assignment.target);
-                    if field-assignment.op == "=" {
-                        let sides = gen-operands(coding, [field-assignment.target, field-assignment.value,]);
-                        let object = pin(coding, sides[0]);
-                        will-set(coding, object, tt, field-assignment.name);
-                        add(coding, store(load(object, ["f_{mangle(field-assignment.name)}",], true, at, true), sides[1]));
-                    } else {
-                        let target = temp(coding, gen-expr(coding, field-assignment.target));
-                        let place = load(target, ["f_{mangle(field-assignment.name)}",], true, at, true);
-                        let cur = temp(coding, place);
-                        let value = gen-expr(coding, field-assignment.value);
-                        will-set(coding, target, tt, field-assignment.name);
-                        add(coding, store(place, arith(at, from-byte(field-assignment.op.byte-at(0)), cur, value, at)));
-                    }
-                }
+                assign(assignment) => gen-assign(coding, assignment),
+                assign-field(field-assignment) => gen-assign-field(coding, field-assignment),
                 for-stmt(for-statement) => gen-for(coding, for-statement),
                 loop-stmt(loop-statement) => gen-loop(coding, loop-statement),
                 break-stmt => add(coding, break-stmt(-1)),
@@ -2026,6 +1900,66 @@ module gen {
         coding.span = outer;
         coding.scopes.pop();
         value
+    }
+
+    // x op= v: x read first, then v (left to right, as xs[i] op= v and every call's arguments);
+    // its value now (read), and v's type
+    compound: func(coding: Codegen, op: string, now: Node, value: Expr) -> Node {
+        let at = expr-type(coding.g, value);
+        arith(at, from-byte(op.byte-at(0)), now, gen-expr(coding, value), at)
+    }
+
+    // a variable given a value (op: = or an op=): a global's (no local hides it: the checker named
+    // it by its key), or a binding's
+    gen-assign: func(coding: Codegen, assignment: Assign) {
+        let generator = coding.g;
+        match lookup(coding, assignment.name) {
+            some(variable) => {
+                if assignment.op == "=" { add(coding, write-var(coding, variable, gen-expr(coding, assignment.value))); }
+                else {
+                    let now = temp(coding, read-var(coding, variable));
+                    add(coding, write-var(coding, variable, compound(coding, assignment.op, now, assignment.value)));
+                }
+            }
+            none => {
+                let key = name-text(assignment.name);
+                let gt = gen-type(generator, generator.symbols.globals[key].ty);
+                if assignment.op == "=" { add(coding, store(global-node(key, gt), bind(coding, gen-expr(coding, assignment.value)))); }
+                else {
+                    let now = temp(coding, global-node(key, gt));
+                    add(coding, store(global-node(key, gt), bind(coding, compound(coding, assignment.op, now, assignment.value))));
+                }
+            }
+        }
+    }
+
+    // a field given a value (op: = or an op=): a record's (a value's) where the record is (its
+    // local, a global, the field of what holds it), a resource's through its pointer
+    gen-assign-field: func(coding: Codegen, field-assignment: AssignField) {
+        let generator = coding.g;
+        let at = expr-type(generator, field-assignment.value);
+        let path = ["f_{mangle(field-assignment.name)}",];
+        let tt = expr-type(generator, field-assignment.target);
+        if is-value(tt) {
+            let place = load(value-place(coding, field-assignment.target), path, false, at, true);
+            if field-assignment.op == "=" { add(coding, store(place, bind(coding, gen-expr(coding, field-assignment.value)))); }
+            else {
+                let cur = temp(coding, place);
+                add(coding, store(place, bind(coding, compound(coding, field-assignment.op, cur, field-assignment.value))));
+            }
+        } else if field-assignment.op == "=" {
+            let sides = gen-operands(coding, [field-assignment.target, field-assignment.value,]);
+            let object = pin(coding, sides[0]);
+            will-set(coding, object, tt, field-assignment.name);
+            add(coding, store(load(object, path, true, at, true), sides[1]));
+        } else {
+            let target = temp(coding, gen-expr(coding, field-assignment.target));
+            let place = load(target, path, true, at, true);
+            let cur = temp(coding, place);
+            let value = gen-expr(coding, field-assignment.value);
+            will-set(coding, target, tt, field-assignment.name);
+            add(coding, store(place, arith(at, from-byte(field-assignment.op.byte-at(0)), cur, value, at)));
+        }
     }
 
     // a for: a loop with its counter (s64), counted up by its step; over a list, each item, its
@@ -2141,22 +2075,6 @@ module gen {
         add(coding, loop-stmt(none, none, concat(turn, body), -1));
     }
 
-    found: func(variable: option<Var>) -> bool {
-        match variable {
-            some(_) => true,
-            none => false,
-        }
-    }
-
-    // the binding an option holds (the checker saw it bound)
-    binding: func(optional: option<Var>) -> Var {
-        match optional {
-            some(variable) => variable,
-            none => panic("codegen: a name the checker bound has no binding"),
-        }
-    }
-
-
     // ---- constants as static data
 
     // a list literal every item of which is a constant (numbers, bools, chars, strings, and records,
@@ -2168,13 +2086,10 @@ module gen {
             list-type(item) => item,
             _ => { return none; }
         };
-        let values: list<StaticValue> = [];
-        for one in items {
-            match static-value(coding, item, one) {
-                some(variable) => values.push(variable),
-                none => { return none; }
-            }
-        }
+        let values = match static-values(coding, items.map({ _ -> item }), items) {
+            some(found) => found,
+            none => { return none; }
+        };
         let name = "Y_SL_{generator.helper-bodies.len()}";
         let ct = c-type(generator, item);
         let shown: list<string> = [];
@@ -2212,7 +2127,7 @@ module gen {
                     let named = inits.filter({ one -> one.name == fields.fields[index] });
                     if named.len() != 1 { return none; }
                     match static-value(coding, fields.types[index], named[0].value) {
-                        some(variable) => parts.push(variable),
+                        some(part) => parts.push(part),
                         none => { return none; }
                     }
                 }
@@ -2224,14 +2139,7 @@ module gen {
                     _ => { return none; }
                 };
                 if types.len() != members.len() { return none; }
-                let parts: list<StaticValue> = [];
-                for index in 0..types.len() {
-                    match static-value(coding, types[index], members[index]) {
-                        some(variable) => parts.push(variable),
-                        none => { return none; }
-                    }
-                }
-                some(StaticValue.parts(parts))
+                static-values(coding, types, members).map({ parts -> StaticValue.parts(parts) })
             }
             list-lit(items) => {
                 if items.len() == 0 { return none; }
@@ -2268,21 +2176,30 @@ module gen {
                 }
                 static-value(coding, resolved, { kind: ExprKind.record-lit(given), span: expression.span, ty: expression.ty, })
             }
-            str-lit(_) => scalar(coding, resolved, expression),
-            int-lit(_) => scalar(coding, resolved, expression),
-            float-lit(_) => scalar(coding, resolved, expression),
-            bool-lit(_) => scalar(coding, resolved, expression),
-            char-lit(_) => scalar(coding, resolved, expression),
+            str-lit(_) | int-lit(_) | float-lit(_) | bool-lit(_) | char-lit(_) => {
+                scalar(coding, resolved, expression)
+            }
             unary(unary) => {
                 if unary.op != "-" { return none; }
                 match unary.value.kind {
-                    int-lit(_) => scalar(coding, resolved, expression),
-                    float-lit(_) => scalar(coding, resolved, expression),
+                    int-lit(_) | float-lit(_) => scalar(coding, resolved, expression),
                     _ => none,
                 }
             }
             _ => none,
         }
+    }
+
+    // expressions (of types) as static data, in order (none: one is computed)
+    static-values: func(coding: Codegen, types: list<Type>, exprs: list<Expr>) -> option<list<StaticValue>> {
+        let values: list<StaticValue> = [];
+        for index in 0..exprs.len() {
+            match static-value(coding, types[index], exprs[index]) {
+                some(value) => values.push(value),
+                none => { return none; }
+            }
+        }
+        some(values)
     }
 
     // a literal of a scalar type (a string a ystr: a literal union of strings too), as its

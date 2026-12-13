@@ -90,6 +90,40 @@ resource Context {
     symbols: Symbols,
 }
 
+// a context for a compile of input, nothing read or found yet: nothing asked for (mode, backend
+// and triple "", nothing debugged or tested), no overlays, its errors kept (exits false). Its
+// caller sets what it asks for
+new-context: func(input: string) -> Context {
+    {
+        sources: [],
+        errors: [],
+        input: input,
+        mode: "",
+        backend: "",
+        debug: false,
+        testing: false,
+        test-exports: false,
+        turns: false,
+        triple: "",
+        overlays: map.new(),
+        exits: false,
+        type-names: [],
+        uses: [],
+        modules: [],
+        declarations: [],
+        members: [],
+        locals: [],
+        bodies: [],
+        trees: map.new(),
+        cache: none,
+        interface: [],
+        func-texts: map.new(),
+        embed-names: map.new(),
+        embeds: map.new(),
+        symbols: symbols(),
+    }
+}
+
 // what a check keeps for the next of the same program (a language server's, as its files are
 // edited): each file's tree as parsed from its text (the parse's errors with it), and each func's
 // body as checked, by its text as written where it is; with what every declaration's interface
@@ -388,9 +422,7 @@ module diagnostics {
     // an error found: kept (once: the same message at the same place is one error), and the phase
     // goes on; at ERROR-LIMIT, those found are shown and the compiler stops
     report: func(context: Context, diagnostic: Diagnostic) {
-        for known in context.errors {
-            if same(known, diagnostic) { return; }
-        }
+        if context.errors.any({ known -> same(known, diagnostic) }) { return; }
         // (kept for a caller: the first ERROR-LIMIT, the phase going on)
         if !context.exits && context.errors.len() >= ERROR-LIMIT { return; }
         context.errors.push(diagnostic);
@@ -447,10 +479,8 @@ module diagnostics {
             eprint(render(sources, shown[index], color));
         }
         if shown.len() > 1 {
-            let red = if color { from-byte(27) + "[1;31m" } else { "" };
-            let bold = if color { from-byte(27) + "[1m" } else { "" };
-            let reset = if color { from-byte(27) + "[0m" } else { "" };
-            eprint("\n{red}error{reset}{bold}: {summary}{reset}\n");
+            let tones = palette(color);
+            eprint("\n{tones.red}error{tones.reset}{tones.bold}: {summary}{tones.reset}\n");
         }
         exit.exit(err(()))
     }
@@ -515,16 +545,27 @@ module diagnostics {
 
     // ================================================================ rendering
 
+    // the terminal's escapes a diagnostic is shown in (each "" where it is shown plain): red for
+    // the error, blue for the gutter, bold, and back to plain
+    record Palette { red: string, blue: string, bold: string, reset: string, }
+
+    palette: func(color: bool) -> Palette {
+        if !color { return { red: "", blue: "", bold: "", reset: "", }; }
+        let escape = from-byte(27);
+        { red: escape + "[1;31m", blue: escape + "[1;34m", bold: escape + "[1m", reset: escape + "[0m", }
+    }
+
     render: func(sources: list<Source>, diagnostic: Diagnostic, color: bool) -> string {
-        let red = if color { from-byte(27) + "[1;31m" } else { "" };
-        let blue = if color { from-byte(27) + "[1;34m" } else { "" };
-        let bold = if color { from-byte(27) + "[1m" } else { "" };
-        let reset = if color { from-byte(27) + "[0m" } else { "" };
+        let tones = palette(color);
+        let red = tones.red;
+        let blue = tones.blue;
+        let bold = tones.bold;
+        let reset = tones.reset;
         let out: list<string> = [];
         out.push("{red}error{reset}{bold}: {diagnostic.message}{reset}\n");
         if diagnostic.labels.len() == 0 {
             out.push("  {blue}-->{reset} {diagnostic.path}\n");
-            tail(diagnostic, out, "  ", blue, bold, reset);
+            tail(diagnostic, out, "  ", tones);
             return out.join("");
         }
         let first = diagnostic.labels[0];
@@ -534,9 +575,9 @@ module diagnostics {
         // the lines labels start on, in order
         let shown: list<s64> = [];
         for label in diagnostic.labels {
-            if !contains-line(shown, label.span.line) { shown.push(label.span.line); }
+            if !shown.contains(label.span.line) { shown.push(label.span.line); }
         }
-        sort-lines(shown);
+        shown.sort({ one, other -> one < other });
         let width = "{shown.last()}".len();
         let pad = " ".repeat(width);
         // the file: the primary span's source, else (error-at's) the one at the diagnostic's path
@@ -554,19 +595,19 @@ module diagnostics {
             if previous >= 0 && line > previous + 1 {
                 // one line between: shown; more: …
                 if line == previous + 2 {
-                    out.push(source-row(src, previous + 1, width, blue, reset));
+                    out.push(source-row(src, previous + 1, width, tones));
                 } else {
                     out.push("{blue}...{reset}\n");
                 }
             }
-            out.push(source-row(src, line, width, blue, reset));
+            out.push(source-row(src, line, width, tones));
             let text = if line >= 1 && line <= src.len() { src[line - 1] } else { "" };
             // each label on the line, left to right, its underline under it
             let here: list<Label> = [];
             for label in diagnostic.labels {
                 if label.span.line == line { here.push(label); }
             }
-            sort-labels(here);
+            here.sort({ one, other -> one.span.col < other.span.col });
             for label in here {
                 let start = shown-width(text, label.span.col - 1);
                 let end = if label.span.end-line == line && label.span.end-col > label.span.col {
@@ -584,34 +625,23 @@ module diagnostics {
             }
             previous = line;
         }
-        tail(diagnostic, out, pad, blue, bold, reset);
+        tail(diagnostic, out, pad, tones);
         out.join("")
     }
 
     // the notes and the help
-    tail: func(
-        diagnostic: Diagnostic,
-        out: list<string>,
-        pad: string,
-        blue: string,
-        bold: string,
-        reset: string,
-    ) {
+    tail: func(diagnostic: Diagnostic, out: list<string>, pad: string, tones: Palette) {
         if diagnostic.notes.len() + diagnostic.helps.len() == 0 { return; }
-        out.push("{pad} {blue}|{reset}\n");
-        for note in diagnostic.notes { out.push("{pad} {blue}={reset} {bold}note{reset}: {note}\n"); }
-        for help in diagnostic.helps { out.push("{pad} {blue}={reset} {bold}help{reset}: {help}\n"); }
+        let gutter = "{pad} {tones.blue}={tones.reset} {tones.bold}";
+        out.push("{pad} {tones.blue}|{tones.reset}\n");
+        for note in diagnostic.notes { out.push("{gutter}note{tones.reset}: {note}\n"); }
+        for help in diagnostic.helps { out.push("{gutter}help{tones.reset}: {help}\n"); }
     }
 
-    source-row: func(
-        src: list<string>,
-        line: s64,
-        width: s64,
-        blue: string,
-        reset: string,
-    ) -> string {
+    // a line of the source as shown (its tabs 4 spaces), after its number
+    source-row: func(src: list<string>, line: s64, width: s64, tones: Palette) -> string {
         let text = if line >= 1 && line <= src.len() { src[line - 1] } else { "" };
-        "{blue}{"{line}".pad-start(width, " ")} |{reset} {expand-tabs(text)}\n"
+        "{tones.blue}{"{line}".pad-start(width, " ")} |{tones.reset} {text.replace("\t", "    ")}\n"
     }
 
     // how wide a line's first n bytes show (a tab as 4 columns, a UTF-8 sequence as one)
@@ -626,44 +656,6 @@ module diagnostics {
         // past the end of the line (a span at its end): one column each
         if count > text.len() { columns += count - text.len(); }
         columns
-    }
-
-    expand-tabs: func(text: string) -> string {
-        if find-byte(text, 9) == none { return text; }
-        text.split(from-byte(9)).join("    ")
-    }
-
-    contains-line: func(xs: list<s64>, wanted: s64) -> bool {
-        for line in xs {
-            if line == wanted { return true; }
-        }
-        false
-    }
-
-    sort-lines: func(xs: list<s64>) {
-        for index in 1..xs.len() {
-            let position = index;
-            loop {
-                if position == 0 || xs[position - 1] <= xs[position] { break; }
-                let held = xs[position];
-                xs[position] = xs[position - 1];
-                xs[position - 1] = held;
-                position -= 1;
-            }
-        }
-    }
-
-    sort-labels: func(xs: list<Label>) {
-        for index in 1..xs.len() {
-            let position = index;
-            loop {
-                if position == 0 || xs[position - 1].span.col <= xs[position].span.col { break; }
-                let held = xs[position];
-                xs[position] = xs[position - 1];
-                xs[position - 1] = held;
-                position -= 1;
-            }
-        }
     }
 
     // a decimal's value (0 for one that is not)

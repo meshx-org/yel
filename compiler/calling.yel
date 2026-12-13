@@ -1,0 +1,266 @@
+// C's calling conventions, as the bitcode backend needs them to call the runtime: how a C
+// function's params and result cross a call on a target, as clang lowers them. A scalar goes as
+// itself; a struct by value goes as each target's ABI says:
+//
+//   arm64 (AAPCS64, Apple's alike): at most 16 bytes in registers, as an i64 or [2 x i64] (floats
+//     only, at most 4 of one kind: as an array of them); a bigger one by a pointer to a copy the
+//     caller makes, and a bigger result written where a hidden pointer says (sret)
+//   x86-64 (System V): at most 16 bytes as one scalar per eightbyte (an integer's, a pointer's or a
+//     double's), while registers last; else in memory (byval), a bigger result by sret
+//   wasm32 (the C ABI clang's wasm targets keep): a struct of one scalar as that scalar; any other
+//     in memory (byval), its result by sret
+//
+// The caller (llvm.yel) stores a struct into memory and loads each part from it (or passes the
+// memory itself), as clang does: the parts are offsets into the struct's bytes.
+
+// a scalar of a C value: an integer (bits: its width), a float (32 or 64) or a pointer, at offset
+// bytes in it
+record Scalar { kind: ScalarKind, bits: s64, offset: s64, }
+
+variant ScalarKind {
+    integer,
+    float,
+    pointer,
+}
+
+// a C value's layout: a scalar (aggregate false: its one scalar), or a struct's scalars, size and
+// alignment in bytes
+record Layout { aggregate: bool, scalars: list<Scalar>, size: s64, align: s64, }
+
+// one IR param (or result) a value crosses as: count of one scalar kind, as one scalar, an array
+// of them (arm64's [2 x i64], [n x double]) or a vector (x86-64's <2 x float>), loaded from offset
+// bytes into it, as clang writes it
+resource Part { kind: ScalarKind, bits: s64, count: s64, offset: s64, form: PartForm, }
+
+variant PartForm {
+    scalar,
+    array,
+    vector,
+    fields,
+}
+
+// how a value crosses a call: as itself (a scalar), in parts, or in memory (a pointer to a copy:
+// byval when the copy is the callee's, as on x86-64 and wasm32; for a result, sret)
+record Passing { how: PassingKind, parts: list<Part>, }
+
+variant PassingKind {
+    direct,
+    parts,
+    memory,
+    byval,
+}
+
+// a C signature's passing: each param's, and the result's (none: void)
+record Signature { params: list<Passing>, result: option<Passing>, }
+
+module calling {
+    // the ABI a target triple names: "arm64", "x86-64", "wasm32", or "" for one not known
+    abi: func(triple: string) -> string {
+        if triple.starts-with("aarch64") || triple.starts-with("arm64") { return "arm64"; }
+        if triple.starts-with("x86_64") && !triple.contains("windows") { return "x86-64"; }
+        if triple.starts-with("wasm32") { return "wasm32"; }
+        ""
+    }
+
+    // whether the target's C widens a narrow integer (a bool, an 8- or 16-bit one) to 32 bits for
+    // the one it gives it to (clang's signext and zeroext): x86-64's, Apple's arm64 and wasm32's do;
+    // AArch64's own (AAPCS64: Linux, Windows) leaves the upper bits unknown, the receiver's to widen
+    extends-narrow: func(triple: string) -> bool {
+        let aarch64 = triple.starts-with("aarch64") || triple.starts-with("arm64");
+        let apple = triple.contains("apple") || triple.contains("darwin") || triple.contains("macos") || triple.contains("ios");
+        !aarch64 || apple
+    }
+
+    // a pointer's bytes on a target
+    pointer-bytes: func(abi: string) -> s64 { if abi == "wasm32" { 4 } else { 8 } }
+
+    scalar-bytes: func(abi: string, scalar: Scalar) -> s64 {
+        match scalar.kind {
+            pointer => pointer-bytes(abi),
+            _ => if scalar.bits <= 8 { 1 } else { scalar.bits / 8 },
+        }
+    }
+
+    // a struct's layout from its fields' scalars (each field one scalar, laid out as C does)
+    layout: func(abi: string, fields: list<Scalar>) -> Layout {
+        let scalars: list<Scalar> = [];
+        let offset = 0;
+        let align = 1;
+        for field in fields {
+            let bytes = scalar-bytes(abi, field);
+            offset = (offset + bytes - 1) / bytes * bytes;
+            scalars.push({ kind: field.kind, bits: field.bits, offset: offset, });
+            offset += bytes;
+            if bytes > align { align = bytes; }
+        }
+        { aggregate: true, scalars: scalars, size: (offset + align - 1) / align * align, align: align, }
+    }
+
+    // a struct's layout from its scalars as they are laid out (each at its offset: a nested
+    // struct's padding kept), its size and alignment
+    aggregate: func(scalars: list<Scalar>, size: s64, align: s64) -> Layout {
+        { aggregate: true, scalars: scalars, size: size, align: align, }
+    }
+
+    // a scalar's layout (as a param or result: it goes as itself)
+    scalar: func(abi: string, kind: ScalarKind, bits: s64) -> Layout {
+        let single: Scalar = { kind: kind, bits: bits, offset: 0, };
+        let bytes = scalar-bytes(abi, single);
+        { aggregate: false, scalars: [single,], size: bytes, align: bytes, }
+    }
+
+    // how a signature's params and result cross on a target (abi: abi(triple)'s)
+    signature: func(abi: string, params: list<Layout>, result: option<Layout>) -> Signature {
+        if abi == "arm64" { return arm64(params, result); }
+        if abi == "x86-64" { return x86-64(params, result); }
+        wasm32(params, result)
+    }
+
+    direct: func() -> Passing { { how: PassingKind.direct, parts: [], } }
+
+    in-memory: func(byval: bool) -> Passing { { how: if byval { PassingKind.byval } else { PassingKind.memory }, parts: [], } }
+
+    in-parts: func(parts: list<Part>) -> Passing { { how: PassingKind.parts, parts: parts, } }
+
+    // ---- arm64
+
+    arm64: func(params: list<Layout>, result: option<Layout>) -> Signature {
+        let out: list<Passing> = [];
+        for parameter in params { out.push(arm64-value(parameter)); }
+        let returned = match result {
+            some(layout) => {
+                // a float-only struct's result: as that struct ({ double, double }: clang's)
+                let passing = arm64-value(layout);
+                if passing.how == PassingKind.parts && passing.parts[0].kind == ScalarKind.float {
+                    passing.parts[0].form = PartForm.fields;
+                }
+                some(passing)
+            }
+            none => none,
+        };
+        { params: out, result: returned, }
+    }
+
+    // (a result in memory: sret, which the caller makes the same way)
+    arm64-value: func(layout: Layout) -> Passing {
+        if !layout.aggregate { return direct(); }
+        if layout.size > 16 { return in-memory(false); }
+        // a homogeneous float aggregate: 1 to 4 floats of one width, in float registers
+        let floats = layout.scalars.filter({ scalar -> scalar.kind == ScalarKind.float });
+        if floats.len() == layout.scalars.len() && floats.len() <= 4 && floats.len() > 0 {
+            let bits = floats[0].bits;
+            if floats.all({ scalar -> scalar.bits == bits }) {
+                return in-parts([{ kind: ScalarKind.float, bits: bits, count: floats.len(), offset: 0, form: PartForm.array, },]);
+            }
+        }
+        let words = (layout.size + 7) / 8;
+        in-parts([{ kind: ScalarKind.integer, bits: 64, count: words, offset: 0, form: if words > 1 { PartForm.array } else { PartForm.scalar }, },])
+    }
+
+    // ---- x86-64 (System V)
+
+    x86-64: func(params: list<Layout>, result: option<Layout>) -> Signature {
+        // the registers left: 6 for integers and pointers, 8 for floats
+        let integers = 6;
+        let floats = 8;
+        let returned: option<Passing> = none;
+        match result {
+            some(layout) => {
+                let passing = x86-64-value(layout);
+                if passing.how == PassingKind.memory || (layout.aggregate && layout.size > 16) {
+                    // sret: its pointer takes a register
+                    integers -= 1;
+                    returned = some(in-memory(false));
+                } else {
+                    returned = some(passing);
+                }
+            }
+            none => {}
+        }
+        let out: list<Passing> = [];
+        for parameter in params {
+            let passing = x86-64-value(parameter);
+            if passing.how == PassingKind.memory {
+                out.push(in-memory(true));
+                continue;
+            }
+            // what it needs of each kind of register, if it has them all; else all of it in memory
+            let need-integers = 0;
+            let need-floats = 0;
+            if passing.how == PassingKind.direct {
+                if parameter.scalars[0].kind == ScalarKind.float { need-floats = 1; } else { need-integers = 1; }
+            } else {
+                for part in passing.parts {
+                    if part.kind == ScalarKind.float { need-floats += 1; } else { need-integers += 1; }
+                }
+            }
+            if need-integers <= integers && need-floats <= floats {
+                integers -= need-integers;
+                floats -= need-floats;
+                out.push(passing);
+            } else if passing.how == PassingKind.direct {
+                // a scalar goes on the stack as itself
+                out.push(passing);
+            } else {
+                out.push(in-memory(true));
+            }
+        }
+        { params: out, result: returned, }
+    }
+
+    // a value's eightbytes, each an integer's (any integer or pointer in it) or a float's; a bigger
+    // value in memory
+    x86-64-value: func(layout: Layout) -> Passing {
+        if !layout.aggregate { return direct(); }
+        if layout.size > 16 { return in-memory(true); }
+        let parts: list<Part> = [];
+        let offset = 0;
+        loop {
+            if offset >= layout.size { break; }
+            let inside = layout.scalars.filter({ scalar -> scalar.offset >= offset && scalar.offset < offset + 8 });
+            let bytes = if layout.size - offset < 8 { layout.size - offset } else { 8 };
+            if inside.len() == 1 && inside[0].offset == offset {
+                // one scalar at the eightbyte's start: as itself
+                let scalar = inside[0];
+                parts.push({ kind: scalar.kind, bits: scalar.bits, count: 1, offset: offset, form: PartForm.scalar, });
+            } else if inside.len() > 0 && inside.all({ scalar -> scalar.kind == ScalarKind.float }) {
+                // floats only (two f32s): one SSE register, as <2 x float>
+                parts.push({ kind: ScalarKind.float, bits: 32, count: 2, offset: offset, form: PartForm.vector, });
+            } else {
+                parts.push({ kind: ScalarKind.integer, bits: integer-bits(bytes), count: 1, offset: offset, form: PartForm.scalar, });
+            }
+            offset += 8;
+        }
+        in-parts(parts)
+    }
+
+    // an integer part's bits, of bytes (the last eightbyte's: as few as hold them)
+    integer-bits: func(bytes: s64) -> s64 {
+        if bytes <= 1 { return 8; }
+        if bytes <= 2 { return 16; }
+        if bytes <= 4 { return 32; }
+        64
+    }
+
+    // ---- wasm32
+
+    wasm32: func(params: list<Layout>, result: option<Layout>) -> Signature {
+        let out: list<Passing> = [];
+        for parameter in params { out.push(wasm32-value(parameter, true)); }
+        let returned = match result {
+            some(layout) => some(wasm32-value(layout, false)),
+            none => none,
+        };
+        { params: out, result: returned, }
+    }
+
+    // a struct of one scalar as that scalar; any other in memory (byval; a result: sret)
+    wasm32-value: func(layout: Layout, param: bool) -> Passing {
+        if !layout.aggregate { return direct(); }
+        if layout.scalars.len() == 1 {
+            let scalar = layout.scalars[0];
+            return in-parts([{ kind: scalar.kind, bits: scalar.bits, count: 1, offset: 0, form: PartForm.scalar, },]);
+        }
+        in-memory(param)
+    }
+}

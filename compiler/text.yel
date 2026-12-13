@@ -29,6 +29,26 @@ name-text: func(name: Name) -> string { name-texts[name as s64] }
 // a name as it shows in a string ("record {name} has no field": its text, not its id)
 display: func(name: Name) -> string { name-text(name) }
 
+// ================================================================ bytes
+
+// the ASCII bytes the lexer and the parser test for, by name
+const TAB: s64 = 9;
+const NEWLINE: s64 = 10;
+const CARRIAGE-RETURN: s64 = 13;
+const SPACE: s64 = 32;
+const QUOTE: s64 = 34;
+const HASH: s64 = 35;
+const PERCENT: s64 = 37;
+const APOSTROPHE: s64 = 39;
+const OPEN-PAREN: s64 = 40;
+const HYPHEN: s64 = 45;
+const DOT: s64 = 46;
+const SLASH: s64 = 47;
+const DIGIT-ZERO: s64 = 48;
+const BACKSLASH: s64 = 92;
+const OPEN-BRACE: s64 = 123;
+const CLOSE-BRACE: s64 = 125;
+
 is-alpha: func(byte: s64) -> bool {
     (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || byte == 95
 }
@@ -46,7 +66,7 @@ name-end: func(src: string, begin: s64) -> s64 {
     let length = src.len();
     for index in begin..length {
         let byte = src.byte-at(index);
-        if !is-name-char(byte) && !(byte == 45 && is-name-char(src.byte-at(index + 1))) { return index; }
+        if !is-name-char(byte) && !(byte == HYPHEN && is-name-char(src.byte-at(index + 1))) { return index; }
     }
     length
 }
@@ -64,7 +84,7 @@ digits-end: func(src: string, begin: s64) -> s64 {
 record NumberEnd { end: s64, is-float: bool, }
 
 number-end: func(src: string, begin: s64, fraction: bool) -> NumberEnd {
-    if src.byte-at(begin) == 48 {
+    if src.byte-at(begin) == DIGIT-ZERO {
         let radix = radix-of(src.byte-at(begin + 1));
         if radix > 0 && radix-digit(src.byte-at(begin + 2), radix) {
             return { end: radix-end(src, begin + 2, radix), is-float: false, };
@@ -72,15 +92,16 @@ number-end: func(src: string, begin: s64, fraction: bool) -> NumberEnd {
     }
     let end = digits-end(src, begin);
     let is-float = false;
-    if fraction && src.byte-at(end) == 46 && is-digit(src.byte-at(end + 1)) {
+    if fraction && src.byte-at(end) == DOT && is-digit(src.byte-at(end + 1)) {
         end = digits-end(src, end + 1);
         is-float = true;
     }
+    // (e or E, then + or -)
     let marker = src.byte-at(end);
     if marker == 101 || marker == 69 {
         let cursor = end + 1;
         let sign = src.byte-at(cursor);
-        if sign == 43 || sign == 45 { cursor += 1; }
+        if sign == 43 || sign == HYPHEN { cursor += 1; }
         if is-digit(src.byte-at(cursor)) {
             end = digits-end(src, cursor);
             is-float = true;
@@ -91,14 +112,16 @@ number-end: func(src: string, begin: s64, fraction: bool) -> NumberEnd {
 
 // 16, 8 or 2 for the letter after a 0 (x, o, b); 0 for none
 radix-of: func(byte: s64) -> s64 {
-    if byte == 120 { 16 } else if byte == 111 { 8 } else if byte == 98 { 2 } else { 0 }
+    match byte {
+        120 => 16,
+        111 => 8,
+        98 => 2,
+        _ => 0,
+    }
 }
 
-radix-digit: func(byte: s64, radix: s64) -> bool {
-    if radix == 16 { is-digit(byte) || (byte >= 97 && byte <= 102) || (byte >= 65 && byte <= 70) }
-    else if radix == 8 { byte >= 48 && byte <= 55 }
-    else { byte == 48 || byte == 49 }
-}
+// whether byte is a digit of radix (16, 8 or 2)
+radix-digit: func(byte: s64, radix: s64) -> bool { char.to-digit(byte, radix) != none }
 
 radix-end: func(src: string, begin: s64, radix: s64) -> s64 {
     let length = src.len();
@@ -109,15 +132,16 @@ radix-end: func(src: string, begin: s64, radix: s64) -> s64 {
 }
 
 // where a character literal's text ends (its closing '), from just after the opening one
+// (a line break first: one not closed, the end of the text)
 char-end: func(src: string, from: s64) -> s64 {
     let length = src.len();
     let at = from;
-    for step in 0..length + 1 {
+    loop {
         if at >= length { return length; }
         let byte = src.byte-at(at);
-        if byte == 39 { return at; }
-        if byte == 10 { return length; }
-        if byte == 92 { at += 2; } else { at += 1; }
+        if byte == APOSTROPHE { return at; }
+        if byte == NEWLINE { return length; }
+        at += if byte == BACKSLASH { 2 } else { 1 };
     }
     length
 }
@@ -125,42 +149,44 @@ char-end: func(src: string, from: s64) -> s64 {
 line-end: func(src: string, begin: s64) -> s64 {
     let length = src.len();
     for index in begin..length {
-        if src.byte-at(index) == 10 { return index; }
+        if src.byte-at(index) == NEWLINE { return index; }
     }
     length
 }
 
-// where a string's text ends (its closing quote), from just after the opening one: a quote inside
-// an interpolation's braces opens a string of that expression's
 // whether the { at raw[i] opens an interpolation in a C template (c"..."): a name or a ( follows
 opens-interp: func(raw: string, at: s64) -> bool {
     let byte = raw.byte-at(at + 1);
-    is-alpha(byte) || byte == 40
+    is-alpha(byte) || byte == OPEN-PAREN
 }
 
 // where a string's text ends (its closing quote), from just after the opening one: its
-// interpolations' braces counted (in a C template, c"...", only those that open one)
+// interpolations' braces counted
 string-end: func(src: string, from: s64) -> s64 { quote-end(src, from, false) }
 
-template-end: func(src: string, from: s64) -> s64 { quote-end(src, from, true) }
-
+// string-end's, for a "…" or (template) a C template, c"…", whose braces count only where they
+// open an interpolation (a quote inside an interpolation's braces opens a string of its own)
 quote-end: func(src: string, from: s64, template: bool) -> s64 {
     let len = src.len();
     let at = from;
     let depth = 0;
-    for step in 0..len + 1 {
+    loop {
         if at >= len { return len; }
-        let byte = src.byte-at(at);
-        if byte == 92 {
-            at += 2;
-        } else if byte == 34 && depth == 0 {
-            return at;
-        } else if byte == 34 {
-            at = string-end(src, at + 1) + 1;
-        } else {
-            if byte == 123 && (!template || depth > 0 || opens-interp(src, at)) { depth += 1; }
-            if byte == 125 && (!template || depth > 0) { depth -= 1; }
-            at += 1;
+        match src.byte-at(at) {
+            BACKSLASH => { at += 2; }
+            QUOTE => {
+                if depth == 0 { return at; }
+                at = string-end(src, at + 1) + 1;
+            }
+            OPEN-BRACE => {
+                if !template || depth > 0 || opens-interp(src, at) { depth += 1; }
+                at += 1;
+            }
+            CLOSE-BRACE => {
+                if !template || depth > 0 { depth -= 1; }
+                at += 1;
+            }
+            _ => { at += 1; }
         }
     }
     len
@@ -169,39 +195,40 @@ quote-end: func(src: string, from: s64, template: bool) -> s64 {
 newlines: func(src: string, from: s64, to: s64) -> s64 {
     let count = 0;
     for index in from..to {
-        if src.byte-at(index) == 10 { count += 1; }
+        if src.byte-at(index) == NEWLINE { count += 1; }
     }
     count
 }
 
 // the last newline in src[from..to], or -1
 last-newline: func(src: string, from: s64, to: s64) -> s64 {
-    let found = -1;
-    for index in from..to {
-        if src.byte-at(index) == 10 { found = index; }
+    for back in 0..to - from {
+        if src.byte-at(to - 1 - back) == NEWLINE { return to - 1 - back; }
     }
-    found
+    -1
 }
 
+// a hex digit's value (one checked to be a digit: 0-9, a-f, A-F)
 hex-value: func(digit: s64) -> s64 {
-    if digit <= 57 { digit - 48 } else if digit >= 97 { digit - 87 } else { digit - 55 }
+    if digit <= 57 { digit - DIGIT-ZERO } else if digit >= 97 { digit - 87 } else { digit - 55 }
 }
 
 // an id without its version: ns:name@1.0.0 is ns:name
 without-version: func(id: string) -> string {
-    for index in 0..id.len() {
-        if id.byte-at(index) == 64 { return id.substring(0, index); }
+    match id.find("@") {
+        some(at) => id.substring(0, at),
+        none => id,
     }
-    id
 }
 
-// a number written in decimal digits (a tuple field's name), or -1
+// a number written in decimal digits (a tuple field's name: 0, or one not starting with 0), or -1
 tuple-index: func(field: string) -> s64 {
+    if field.len() == 0 || field.len() > 1 && field.byte-at(0) == DIGIT-ZERO { return -1; }
     let value = 0;
     for index in 0..field.len() {
         let digit = field.byte-at(index);
         if !is-digit(digit) || index > 6 { return -1; }
-        value = value * 10 + digit - 48;
+        value = value * 10 + digit - DIGIT-ZERO;
     }
     value
 }
@@ -211,7 +238,7 @@ base-name: func(key: string) -> string {
     let length = key.len();
     for index in 0..length {
         let byte = key.byte-at(length - 1 - index);
-        if byte == 46 || byte == 47 { return key.tail(length - index); }
+        if byte == DOT || byte == SLASH { return key.tail(length - index); }
     }
     key
 }
@@ -244,14 +271,14 @@ format-spec: func(spec: string) -> option<FormatSpec> {
         out.align = from-byte(spec.byte-at(0));
         at = 1;
     }
-    if at < len && spec.byte-at(at) == 48 {
+    if at < len && spec.byte-at(at) == DIGIT-ZERO {
         out.zero = true;
         at += 1;
     }
     let width = digits-end(spec, at);
     if width > at { out.width = decimal(spec.substring(at, width)); }
     at = width;
-    if at < len && spec.byte-at(at) == 46 {
+    if at < len && spec.byte-at(at) == DOT {
         let precision = digits-end(spec, at + 1);
         if precision == at + 1 { return none; }
         out.precision = decimal(spec.substring(at + 1, precision));
@@ -259,7 +286,7 @@ format-spec: func(spec: string) -> option<FormatSpec> {
     }
     if at < len {
         let kind = from-byte(spec.byte-at(at));
-        if kind != "?" && kind != "x" && kind != "X" && kind != "b" && kind != "o" { return none; }
+        if !(kind is "?" | "x" | "X" | "b" | "o") { return none; }
         out.kind = kind;
         at += 1;
     }
@@ -267,6 +294,7 @@ format-spec: func(spec: string) -> option<FormatSpec> {
     some(out)
 }
 
+// < > ^
 is-align: func(byte: s64) -> bool { byte == 60 || byte == 62 || byte == 94 }
 
 // how many bytes the UTF-8 char that starts with byte takes
@@ -278,7 +306,7 @@ char-width: func(byte: s64) -> s64 {
 decimal: func(digits: string) -> s64 {
     let value = 0;
     for at in 0..digits.len() {
-        if value < 100000 { value = value * 10 + digits.byte-at(at) - 48; }
+        if value < 100000 { value = value * 10 + digits.byte-at(at) - DIGIT-ZERO; }
     }
     value
 }

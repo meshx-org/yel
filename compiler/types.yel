@@ -1,7 +1,6 @@
 // Types: what one stands for once settled, how two become one, and the records the checker and
 // the generator keep.
 
-// what a type stands for now: a settled variable is its type
 // a number literal's type where nothing settled it: an integer's s32, a float's f32 (what the code
 // made of it holds: gen's); unit for any other variable
 unsettled-number: func(kind: s64) -> Type {
@@ -17,6 +16,7 @@ settled-type: func(t0: Type) -> Type {
     }
 }
 
+// what a type stands for now: a settled variable is its type
 resolve: func(given: Type) -> Type {
     match given {
         var(variable) => match variable.bound {
@@ -70,24 +70,19 @@ shown-type: func(t0: Type, written: bool) -> string {
             _ => "map<{shown-type(mapping.key, written)}, {shown-type(mapping.value, written)}>",
         },
         func-type(signature) => {
-            let parts: list<string> = [];
-            for parameter in signature.params { parts.push(shown-type(parameter, written)); }
+            let params = signature.params.map({ parameter -> shown-type(parameter, written) });
             let returned = match resolve(signature.result) {
                 unit-type => "",
                 _ => " -> {shown-type(signature.result, written)}",
             };
-            "func({parts.join(", ")}){returned}"
+            "func({params.join(", ")}){returned}"
         }
         option-type(inner) => "option<{shown-type(inner, written)}>",
         future-type(inner) => "future<{shown-type(inner, written)}>",
         seq-type(item) => "seq<{shown-type(item, written)}>",
         stream-type(streamed) => "{if streamed.writer { "writer" } else { "stream" }}<{shown-type(streamed.item, written)}>",
         result-type(outcome) => "result<{shown-part(outcome.ok, written)}, {shown-part(outcome.err, written)}>",
-        tuple-type(xs) => {
-            let parts: list<string> = [];
-            for item in xs { parts.push(shown-type(item, written)); }
-            "tuple<{parts.join(", ")}>"
-        }
+        tuple-type(xs) => "tuple<{xs.map({ item -> shown-type(item, written) }).join(", ")}>",
         readonly-type(wrapped) => {
             let inner = shown-type(wrapped, written);
             match resolve(wrapped) {
@@ -100,11 +95,7 @@ shown-type: func(t0: Type, written: bool) -> string {
             for index in 0..anonymous.fields.len() { parts.push("{anonymous.fields[index]}: {shown-type(anonymous.types[index], written)}"); }
             if parts.len() == 0 { "\{\}" } else { "\{ " + parts.join(", ") + " \}" }
         }
-        union-type(xs) => {
-            let parts: list<string> = [];
-            for member in xs { parts.push(shown-type(member, written)); }
-            parts.join(" | ")
-        }
+        union-type(xs) => xs.map({ member -> shown-type(member, written) }).join(" | "),
         singleton(single) => single.text,
         range-type(range) => range.text,
         distinct-type(distinct) => distinct.name,
@@ -263,9 +254,6 @@ union-of: func(members: list<Type>) -> Type {
     shown-union(kept, shown)
 }
 
-// T & readonly, settled: readonly where it can be written (a list, a map, a buffer, a declared
-// type, a parameter), each part of a value (an option's, a tuple's, a union's) readonly, and a
-// value that cannot be written (a number, a string) itself
 // the type T & readonly is of, where T is not known yet
 readonly-var: func(given: Type) -> option<Type> {
     match given {
@@ -280,18 +268,15 @@ readonly-var: func(given: Type) -> option<Type> {
 // whether a type's values are readonly with or without & readonly (nothing in them is written)
 readonly-anyway: func(given: Type) -> bool {
     match resolve(given) {
-        num(_) => true,
-        bool-type => true,
-        char-type => true,
-        string-type => true,
-        unit-type => true,
-        singleton(_) => true,
-        range-type(_) => true,
+        num(_) | bool-type | char-type | string-type | unit-type | singleton(_) | range-type(_) => true,
         var(variable) => variable.kind != 0,
         _ => false,
     }
 }
 
+// T & readonly, settled: readonly where it can be written (a list, a map, a buffer, a declared
+// type, a parameter), each part of a value (an option's, a tuple's, a union's) readonly, and a
+// value that cannot be written (a number, a string) itself
 readonly-of: func(t0: Type) -> Type {
     let resolved = resolve(t0);
     match resolved {
@@ -304,21 +289,13 @@ readonly-of: func(t0: Type) -> Type {
         fixed-list(fixed) => Type.fixed-list({ item: readonly-of(fixed.item), len: fixed.len, }),
         option-type(inner) => Type.option-type(readonly-of(inner)),
         result-type(outcome) => Type.result-type({ ok: readonly-of(outcome.ok), err: readonly-of(outcome.err), }),
-        tuple-type(xs) => {
-            let out: list<Type> = [];
-            for item in xs { out.push(readonly-of(item)); }
-            Type.tuple-type(out)
-        }
-        anon-record(anonymous) => {
-            let out: list<Type> = [];
-            for item in anonymous.types { out.push(readonly-of(item)); }
-            Type.anon-record({ fields: anonymous.fields, types: out, name: anonymous.name, })
-        }
-        union-type(xs) => {
-            let out: list<Type> = [];
-            for member in xs { out.push(readonly-of(member)); }
-            union-of(out)
-        }
+        tuple-type(xs) => Type.tuple-type(xs.map(readonly-of)),
+        anon-record(anonymous) => Type.anon-record({
+            fields: anonymous.fields,
+            types: anonymous.types.map(readonly-of),
+            name: anonymous.name,
+        }),
+        union-type(xs) => union-of(xs.map(readonly-of)),
         _ => resolved,
     }
 }
@@ -370,11 +347,7 @@ representation: func(given: Type) -> Type {
     match resolve(given) {
         singleton(single) => single.base,
         range-type(range) => range.base,
-        union-type(xs) => {
-            let reps: list<Type> = [];
-            for member in xs { reps.push(represented(member)); }
-            kinds-union(reps)
-        }
+        union-type(xs) => kinds-union(xs.map(represented)),
         _ => resolve(given),
     }
 }
@@ -419,7 +392,6 @@ kinds: func(given: Type) -> list<Type> {
     }
 }
 
-// a type with the literal and union types taken out, as C holds its values (at every depth)
 // a type with each distinct type its base, deep (what the back end and WIT see: checking is done)
 erase-distinct: func(t0: Type) -> Type {
     let resolved = resolve(t0);
@@ -437,6 +409,7 @@ seq-item: func(given: Type) -> Type {
     }
 }
 
+// a type with the literal and union types taken out, as C holds its values (at every depth)
 represented: func(t0: Type) -> Type {
     let base = representation(t0);
     match base {
@@ -455,18 +428,8 @@ has-kinds: func(given: Type) -> bool {
         union-type(_) => true,
         option-type(inner) => has-kinds(inner),
         result-type(outcome) => has-kinds(outcome.ok) || has-kinds(outcome.err),
-        tuple-type(xs) => {
-            for item in xs {
-                if has-kinds(item) { return true; }
-            }
-            false
-        }
-        anon-record(anonymous) => {
-            for item in anonymous.types {
-                if has-kinds(item) { return true; }
-            }
-            false
-        }
+        tuple-type(xs) => xs.any(has-kinds),
+        anon-record(anonymous) => anonymous.types.any(has-kinds),
         _ => false,
     }
 }
@@ -624,9 +587,7 @@ rebuild: func(t0: Type, cs: list<Type>) -> Type {
 map-children: func(given: Type, transform: func(Type) -> Type) -> Type {
     let cs = children(given);
     if cs.len() == 0 { return resolve(given); }
-    let out: list<Type> = [];
-    for child in cs { out.push(transform(child)); }
-    rebuild(given, out)
+    rebuild(given, cs.map(transform))
 }
 
 // whether f holds for any of a type's parts

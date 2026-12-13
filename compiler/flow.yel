@@ -28,8 +28,7 @@ module flow {
     // say, @c(keeps = "p", gives = "q"). A WIT func's (the host's): what it is given is copied
     // across, what it gives back is new
     derive: func(declaration: Extern) -> RuntimeEffect {
-        let none-of: list<s64> = [];
-        if declaration.wit-module != "" { return effect(none-of, none-of, none-of); }
+        if declaration.wit-module != "" { return effect([], [], []); }
         let writes: list<s64> = [];
         let keeps: list<s64> = [];
         let gives: list<s64> = [];
@@ -69,22 +68,19 @@ module flow {
 
     // the compiler's own helpers, by C name: a frame's result read (what the frame holds), a value
     // held another way, a list literal (its items kept; of constants, static data copied: new), a
-    // future or a generator stepped; any
-    // other func not declared: it may give back any argument (and listed false)
+    // future or a generator stepped; any other func not declared: it may give back any argument
+    // (and listed false)
     helper-effect: func(c-name: string) -> RuntimeEffect {
-        let none-of: list<s64> = [];
-        if starts-at(c-name, 0, "y_result_") || starts-at(c-name, 0, "y_conv_") {
-            return effect(none-of, none-of, [0,]);
+        match c-name {
+            "y_list_of" => { writes: [], keeps: [], kept-in: [], gives: [], gives-all: false, keeps-all: true, listed: true, },
+            // (a list made empty, a string joined, a list of static data, a literal of constants: new)
+            "yel_async_step" | "yel_async_first" | "y_seq_next" | "y_list_new" | "y_list_of_data" | "y_list_static" => effect([], [], []),
+            _ => if c-name.starts-with("y_result_") || c-name.starts-with("y_conv_") {
+                effect([], [], [0,])
+            } else {
+                { writes: [], keeps: [], kept-in: [], gives: [], gives-all: true, keeps-all: false, listed: false, }
+            },
         }
-        if c-name == "y_list_of" {
-            return { writes: none-of, keeps: none-of, kept-in: [], gives: none-of, gives-all: false, keeps-all: true, listed: true, };
-        }
-        if c-name == "yel_async_step" || c-name == "yel_async_first" || c-name == "y_seq_next" {
-            return effect(none-of, none-of, none-of);
-        }
-        // a list made empty, a string joined, a list of static data (a literal of constants): new
-        if c-name == "y_list_new" || c-name == "y_list_of_data" || c-name == "y_list_static" { return effect(none-of, none-of, none-of); }
-        { writes: none-of, keeps: none-of, kept-in: [], gives: none-of, gives-all: true, keeps-all: false, listed: false, }
     }
 
     // a declared extern's (by C name), else the compiler's own
@@ -105,10 +101,7 @@ module flow {
     add-parts: func(t0: Type, tps: list<string>, out: list<string>) {
         let resolved = resolve(t0);
         match resolved {
-            list-type(_) => out.push(show-type(resolved)),
-            map-type(_) => out.push(show-type(resolved)),
-            future-type(_) => out.push(show-type(resolved)),
-            seq-type(_) => out.push(show-type(resolved)),
+            list-type(_) | map-type(_) | future-type(_) | seq-type(_) => out.push(show-type(resolved)),
             stream-type(streaming) => out.push("stream<{show-type(streaming.item)}>"),
             buffer-type => out.push("buffer"),
             // a type parameter's (the extern's own, named as written)
@@ -119,12 +112,7 @@ module flow {
         for index in 0..child-count(resolved) { add-parts(child(resolved, index), tps, out); }
     }
 
-    shares: func(one: list<string>, other: list<string>) -> bool {
-        for item in one {
-            if contains(other, item) { return true; }
-        }
-        false
-    }
+    shares: func(one: list<string>, other: list<string>) -> bool { one.any({ item -> contains(other, item) }) }
 
     // whether a value of the type may be written through it: a mutable value's (a list, a map, a
     // buffer, a stream, a future, a seq, a declared type), not written & readonly
@@ -132,18 +120,10 @@ module flow {
         let resolved = resolve(t0);
         match resolved {
             readonly-type(_) => false,
-            list-type(_) => true,
-            map-type(_) => true,
-            buffer-type => true,
-            stream-type(_) => true,
-            future-type(_) => true,
-            seq-type(_) => true,
+            list-type(_) | map-type(_) | buffer-type | stream-type(_) | future-type(_) | seq-type(_) => true,
             // a type parameter's: nothing is done to a value of it
             named(name) => !contains(tps, name-text(name)),
-            option-type(_) => any-child(resolved, { part -> may-write(part, tps) }),
-            result-type(_) => any-child(resolved, { part -> may-write(part, tps) }),
-            tuple-type(_) => any-child(resolved, { part -> may-write(part, tps) }),
-            anon-record(_) => any-child(resolved, { part -> may-write(part, tps) }),
+            option-type(_) | result-type(_) | tuple-type(_) | anon-record(_) => any-child(resolved, { part -> may-write(part, tps) }),
             _ => false,
         }
     }
@@ -165,9 +145,6 @@ module flow {
     // whether what it gives back is new (none of its arguments)
     is-new: func(effect: RuntimeEffect) -> bool { !effect.gives-all && effect.gives.len() == 0 }
 
-    // a fixpoint over funcs (by key): each stepped (step: whether what is known of it changed) until
-    // none changes, one stepped again only when one it calls (callees) did. What a step finds must
-    // only grow (or only shrink), so it ends
     // keys in a depth-first walk's postorder over what each calls: a func after the funcs it calls
     // (but where they call each other)
     callees-first: func(keys: list<Name>, callees: map<Name, list<Name>>) -> list<Name> {
@@ -203,6 +180,9 @@ module flow {
         order
     }
 
+    // a fixpoint over funcs (by key): each stepped (step: whether what is known of it changed) until
+    // none changes, one stepped again only when one it calls (callees) did. What a step finds must
+    // only grow (or only shrink), so it ends
     fixpoint: func(keys: list<Name>, callees: map<Name, list<Name>>, step: func(Name) -> bool) {
         let callers: map<Name, list<Name>> = map.new();
         for key in keys { callers.set(key, []); }
@@ -217,9 +197,7 @@ module flow {
         let queued: set<Name> = set.new();
         // callees before their callers (pop takes from the end: the order reversed), so most are
         // read once, what they call already known
-        let order = callees-first(keys, callees);
-        for position in 0..order.len() {
-            let key = order[order.len() - 1 - position];
+        for key in callees-first(keys, callees).reverse() {
             todo.push(key);
             queued.add(key);
         }

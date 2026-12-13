@@ -28,31 +28,21 @@ module lint {
             }
         }
         if dirs.len() == 0 { dirs.push("."); }
-        let prelude = if wait diagnostics.exists("runtime/prelude.yel") {
-            "runtime/prelude.yel"
-        } else {
-            home() + "/runtime/prelude.yel"
-        };
+        let prelude = wait default-prelude();
         let targets: list<LintTarget> = [];
         for dir in dirs { targets.push(wait checked(dir, prelude, search)); }
         // lint.yel, here or above (none: the recommended rules)
-        let config = ".";
-        let found = false;
-        for level in 0..32 {
-            if wait diagnostics.exists(config + "/lint.yel") {
-                found = true;
-                break;
-            }
-            config = if config == "." { ".." } else { config + "/.." };
-        }
         let overlays: map<string, string> = map.new();
-        let input = if found { config + "/lint.yel" } else { "lint.yel" };
-        if !found {
-            overlays.set(
-                input,
-                "from \"std:lint\" include lint, rules;\nmain: func() \{ lint.run(\{ l -> l.use(rules.recommended()); \}); \}\n",
-            );
-        }
+        let input = match wait find-up("lint.yel") {
+            some(config) => config + "/lint.yel",
+            none => {
+                overlays.set(
+                    "lint.yel",
+                    "from \"std:lint\" include lint, rules;\nmain: func() \{ lint.run(\{ l -> l.use(rules.recommended()); \}); \}\n",
+                );
+                "lint.yel"
+            }
+        };
         let configuring = analysis.context(input, overlays);
         configuring.mode = "resolve";
         configuring.exits = true;
@@ -64,7 +54,7 @@ module lint {
             // a package it includes, its id and a / before each)
             let roots = targets.map({ one -> one.package }).filter({ one -> one != "" });
             for target in targets { all.extend(files(run, target, roots)); }
-            Value.list({ items: all, fixed: false, version: 0, })
+            list-value(all)
         });
         wait interp.run-hosted(rules.prog.decls, input, [], hosted)
     }
@@ -89,7 +79,7 @@ module lint {
         let package = "";
         let wanted = dir.strip-suffix("/").unwrap-or(dir);
         for declaration in compiled.prog.decls {
-            let scope = decl-scope(declaration);
+            let scope = packages.declared-scope(declaration);
             let own = scope.pkg.id != "yel:std" && !scope.pkg.id.starts-with("std:")
                 && !scope.pkg.wit;
             if !own { continue; }
@@ -121,14 +111,11 @@ module lint {
         };
         // (each type's module, by its key: a type's key has none)
         for declaration in target.decls {
-            let scope = decl-scope(declaration);
+            let scope = packages.declared-scope(declaration);
             if scope.module == "" { continue; }
             let name = match declaration {
-                record-decl(held) => held.name,
-                variant-decl(held) => held.name,
-                flags-decl(fl) => fl.name,
-                resource-decl(held) => held.name,
-                type-decl(held) => held.name,
+                record-decl(held) | variant-decl(held) | flags-decl(held) | resource-decl(held)
+                    | type-decl(held) => held.name,
                 _ => "",
             };
             if name != "" { linting.modules.set(name, canonical(linting, scope.pkg.prefix + scope.module)); }
@@ -139,12 +126,10 @@ module lint {
         // go: each in the declaration it is in)
         let starts: map<string, list<tuple<s64, list<Value>>>> = map.new();
         for declaration in target.decls {
-            let scope = decl-scope(declaration);
+            let scope = packages.declared-scope(declaration);
             if scope.pkg.id != target.package { continue; }
-            let path = match decl-span(declaration) {
-                some(span) => source-path(linting, span),
-                none => scope.file,
-            };
+            let span = packages.declared-span(declaration);
+            let path = source-path(linting, span);
             if path == target.prelude { continue; }
             if !nodes.has(path) {
                 paths.push(path);
@@ -152,30 +137,14 @@ module lint {
                 // (the file's includes, once)
                 for request in scope.requests {
                     for alias in request.aliases {
-                        nodes.at(path).push(
-                            lint-node(
-                                linting,
-                                "include",
-                                alias,
-                                scope.includes.get-or(alias, ""),
-                                -1,
-                                false,
-                                [],
-                                request.span,
-                                [],
-                            )
-                        );
+                        let named = scope.includes.get-or(alias, "");
+                        nodes.at(path).push(bare-node(linting, "include", alias, named, request.span, []));
                     }
                 }
             }
-            let made = decl-node(linting, declaration);
-            let (node, children) = made;
+            let (node, children) = decl-node(linting, declaration);
             nodes.at(path).push(node);
-            if !starts.has(path) { starts.set(path, []); }
-            match decl-span(declaration) {
-                some(span) => starts.at(path).push((span.line, children)),
-                none => {}
-            }
+            starts.get-or-add(path, { -> [] }).push((span.line, children));
         }
         // what the checker found each name names (a const it put its value in place of, a case,
         // a type): a use, in the declaration it is in (the last to start at or before it)
@@ -190,19 +159,9 @@ module lint {
                         if line <= one.span.line { within = some(children); }
                     }
                     match within {
-                        some(children) => children.push(
-                            lint-node(
-                                linting,
-                                "use",
-                                base-name(one.key),
-                                one.key,
-                                -1,
-                                false,
-                                [],
-                                one.span,
-                                [],
-                            )
-                        ),
+                        some(children) => {
+                            children.push(bare-node(linting, "use", base-name(one.key), one.key, one.span, []));
+                        }
                         none => {}
                     }
                 }
@@ -215,7 +174,7 @@ module lint {
                 fields: ["path", "nodes",],
                 values: [
                     Value.text(path),
-                    Value.list({ items: nodes.at(path), fixed: false, version: 0, }),
+                    list-value(nodes.at(path)),
                 ],
                 copied: false, anon: false, observers: Value.unit, ignored: [],
             })
@@ -293,27 +252,42 @@ module lint {
                 "children",
             ],
             values: [
-                Value.text(kind), Value.text(name), Value.text(key), Value.text(module), Value.int({
-                    bits: binding as u64,
-                    kind: number-kind.s64,
-                }),
-                Value.bool(written), Value.list({
-                    items: attributes.map({ one -> Value.text(one) }),
-                    fixed: false,
-                    version: 0,
-                }),
-                Value.text(source-path(linting, span)), Value.int({
-                    bits: span.line as u64,
-                    kind: number-kind.s64,
-                }),
-                Value.int({ bits: span.col as u64, kind: number-kind.s64, }), Value.list({
-                    items: children,
-                    fixed: false,
-                    version: 0,
-                }),
+                Value.text(kind),
+                Value.text(name),
+                Value.text(key),
+                Value.text(module),
+                int-value(binding),
+                Value.bool(written),
+                list-value(attributes.map({ one -> Value.text(one) })),
+                Value.text(source-path(linting, span)),
+                int-value(span.line),
+                int-value(span.col),
+                list-value(children),
             ],
             copied: false, anon: false, observers: Value.unit, ignored: [],
         })
+    }
+
+    // a node with no binding, not written, of no attributes (most are)
+    @(private) bare-node: func(
+        linting: Linting,
+        kind: string,
+        name: string,
+        key: string,
+        span: Span,
+        children: list<Value>,
+    ) -> Value {
+        lint-node(linting, kind, name, key, -1, false, [], span, children)
+    }
+
+    // a list of the run's (not fixed, as made)
+    @(private) list-value: func(items: list<Value>) -> Value {
+        Value.list({ items: items, fixed: false, version: 0, })
+    }
+
+    // an s64 of the run's
+    @(private) int-value: func(number: s64) -> Value {
+        Value.int({ bits: number as u64, kind: number-kind.s64, })
     }
 
     // a key as the target's own compile has it (another target's compile: its id and a / first)
@@ -342,34 +316,6 @@ module lint {
             mark.span,
             [],
         )
-    }
-
-    @(private) decl-scope: func(declaration: Decl) -> Scope {
-        match declaration {
-            func-decl(declared) => declared.scope,
-            extern-decl(declared) => declared.scope,
-            record-decl(declared) => declared.scope,
-            variant-decl(declared) => declared.scope,
-            flags-decl(fl) => fl.scope,
-            resource-decl(declared) => declared.scope,
-            const-decl(declared) => declared.scope,
-            global-decl(declared) => declared.scope,
-            type-decl(declared) => declared.scope,
-        }
-    }
-
-    @(private) decl-span: func(declaration: Decl) -> option<Span> {
-        match declaration {
-            func-decl(declared) => some(declared.span),
-            extern-decl(declared) => some(declared.span),
-            record-decl(declared) => some(declared.span),
-            variant-decl(declared) => some(declared.span),
-            flags-decl(fl) => some(fl.span),
-            resource-decl(declared) => some(declared.span),
-            const-decl(declared) => some(declared.span),
-            global-decl(declared) => some(declared.span),
-            type-decl(declared) => some(declared.span),
-        }
     }
 
     // (what one may name of it: one private to its package or its file)
@@ -488,25 +434,12 @@ module lint {
     // a type's named parts, each a type-ref
     @(private) type-refs: func(linting: Linting, given: Type, span: Span, out: list<Value>) {
         match given {
-            named(written) => out.push(
-                lint-node(
-                    linting,
-                    "type-ref",
-                    base-name(name-text(written)),
-                    name-text(written),
-                    -1,
-                    false,
-                    [],
-                    span,
-                    [],
-                )
-            ),
-            list-type(item) => type-refs(linting, item, span, out),
-            option-type(item) => type-refs(linting, item, span, out),
-            readonly-type(item) => type-refs(linting, item, span, out),
-            future-type(item) => type-refs(linting, item, span, out),
-            seq-type(item) => type-refs(linting, item, span, out),
-            canonical-type(item) => type-refs(linting, item, span, out),
+            named(written) => {
+                let key = name-text(written);
+                out.push(bare-node(linting, "type-ref", base-name(key), key, span, []));
+            }
+            list-type(item) | option-type(item) | readonly-type(item) | future-type(item) | seq-type(item)
+                | canonical-type(item) => type-refs(linting, item, span, out),
             fixed-list(fixed) => type-refs(linting, fixed.item, span, out),
             stream-type(streamed) => type-refs(linting, streamed.item, span, out),
             result-type(outcome) => {
@@ -521,8 +454,7 @@ module lint {
                 for one in function.params { type-refs(linting, one, span, out); }
                 type-refs(linting, function.result, span, out);
             }
-            tuple-type(xs) => { for one in xs { type-refs(linting, one, span, out); } }
-            union-type(xs) => { for one in xs { type-refs(linting, one, span, out); } }
+            tuple-type(xs) | union-type(xs) => { for one in xs { type-refs(linting, one, span, out); } }
             anon-record(anonymous) => { for one in anonymous.types { type-refs(linting, one, span, out); } }
             _ => {}
         }
@@ -610,7 +542,7 @@ module lint {
                     none => {}
                 }
                 children.push(expr-node(linting, declared.value));
-                lint-node(linting, "let", declared.name, "", -1, false, [], declared.mark.span, children)
+                bare-node(linting, "let", declared.name, "", declared.mark.span, children)
             }
             let-pattern(destructured) => {
                 let children: list<Value> = [];
@@ -618,9 +550,9 @@ module lint {
                     children.push(binding-node(linting, mark, "let"));
                 }
                 children.push(expr-node(linting, destructured.value));
-                lint-node(linting, "let", "", "", -1, false, [], destructured.value.span, children)
+                bare-node(linting, "let", "", "", destructured.value.span, children)
             }
-            return-stmt(returned) => lint-node(linting, "return", "", "", -1, false, [], returned.span, [
+            return-stmt(returned) => bare-node(linting, "return", "", "", returned.span, [
                 expr-node(linting, returned),
             ]),
             expr-stmt(evaluated) => expr-node(linting, evaluated.value),
@@ -631,10 +563,10 @@ module lint {
                     none => {}
                 }
                 children.push(body-node(linting, iteration.body, "for"));
-                lint-node(linting, "for", iteration.name, "", -1, false, [], iteration.mark.span, children)
+                bare-node(linting, "for", iteration.name, "", iteration.mark.span, children)
             }
             loop-stmt(repeating) => {
-                lint-node(linting, "loop", "", "", -1, false, [], repeating.body.span, [body-node(linting, repeating.body, "loop"),])
+                bare-node(linting, "loop", "", "", repeating.body.span, [body-node(linting, repeating.body, "loop"),])
             }
             assign(assigned) => {
                 let binding = match linting.bindings.assigns.get(assigned) {
@@ -653,24 +585,21 @@ module lint {
                     assigned.name-span,
                     [],
                 );
-                lint-node(linting, "assign", assigned.op, "", -1, false, [], assigned.name-span, [
+                bare-node(linting, "assign", assigned.op, "", assigned.name-span, [
                     target,
                     expr-node(linting, assigned.value),
                 ])
             }
-            assign-field(assigned) => lint-node(
+            assign-field(assigned) => bare-node(
                 linting,
                 "assign-field",
                 assigned.name,
                 "",
-                -1,
-                false,
-                [],
                 assigned.name-span,
                 [expr-node(linting, assigned.target), expr-node(linting, assigned.value),],
             ),
-            break-stmt => lint-node(linting, "break", "", "", -1, false, [], place, []),
-            continue-stmt => lint-node(linting, "continue", "", "", -1, false, [], place, []),
+            break-stmt => bare-node(linting, "break", "", "", place, []),
+            continue-stmt => bare-node(linting, "continue", "", "", place, []),
         }
     }
 
@@ -689,7 +618,7 @@ module lint {
             for one in xs { children.push(expr-node(linting, one)); }
             // (a block expression's statements its own; another's blocks each a body: an if's two)
             for one in bs { if kind == "block" { block-nodes(linting, one, children); } else { children.push(body-node(linting, one, kind)); } }
-            lint-node(linting, kind, name, type-key, -1, false, [], expression.span, children)
+            bare-node(linting, kind, name, type-key, expression.span, children)
         };
 
         match expression.kind {
@@ -744,7 +673,7 @@ module lint {
                     children,
                 )
             }
-            field(accessed) => lint-node(linting, "field", accessed.name, type-key, -1, false, [], accessed.name-span, [
+            field(accessed) => bare-node(linting, "field", accessed.name, type-key, accessed.name-span, [
                 expr-node(linting, accessed.target),
             ]),
             closure(closed) => {
@@ -757,7 +686,7 @@ module lint {
                     }
                 }
                 children.push(body-node(linting, closed.body, "closure"));
-                lint-node(linting, "closure", "", "", -1, false, [], expression.span, children)
+                bare-node(linting, "closure", "", "", expression.span, children)
             }
             match-expr(matching) => {
                 let children = [expr-node(linting, matching.value),];
@@ -779,15 +708,13 @@ module lint {
                     if arm.guard != none { attributes.push("guarded"); }
                     children.push(lint-node(linting, "arm", pattern-text(arm.pattern), "", -1, false, attributes, arm.span, parts));
                 }
-                lint-node(linting, "match", "", type-key, -1, false, [], expression.span, children)
+                bare-node(linting, "match", "", type-key, expression.span, children)
             }
             // (a value the checker widened: the value itself)
             widen(widened) => expr-node(linting, widened.value),
-            int-lit(_) => lint-node(linting, "literal", literal-text(expression), "", -1, false, [], expression.span, []),
-            float-lit(_) => lint-node(linting, "literal", literal-text(expression), "", -1, false, [], expression.span, []),
-            char-lit(_) => lint-node(linting, "literal", literal-text(expression), "", -1, false, [], expression.span, []),
-            bool-lit(_) => lint-node(linting, "literal", literal-text(expression), "", -1, false, [], expression.span, []),
-            str-lit(_) => lint-node(linting, "literal", literal-text(expression), "", -1, false, [], expression.span, []),
+            int-lit(_) | float-lit(_) | char-lit(_) | bool-lit(_) | str-lit(_) => {
+                bare-node(linting, "literal", literal-text(expression), "", expression.span, [])
+            }
             binary(operation) => generic("binary", operation.op),
             unary(operation) => generic("unary", operation.op),
             if-else(_) => generic("if", ""),
@@ -812,7 +739,7 @@ module lint {
         match pattern {
             name(reading) => {
                 if reading.kind == "const" {
-                    out.push(lint-node(linting, "name", reading.name, reading.key, -1, false, [], span, []));
+                    out.push(bare-node(linting, "name", reading.name, reading.key, span, []));
                 }
             }
             literal(value) => out.push(expr-node(linting, value)),

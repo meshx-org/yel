@@ -150,7 +150,7 @@ resource IfNode { test: Node, yes: list<Node>, no: list<Node>, }
 // test before each turn (none: always), step after each, label (-1: none)
 resource LoopNode { test: option<Node>, step: option<Node>, body: list<Node>, label: s64, }
 resource BlockNode { body: list<Node>, label: s64, }
-// show: the C func that shows the value
+// formatter: how the value is shown
 resource UnreachableNode { value: Node, formatter: Formatter, }
 // a func's C function: key and c-name the func's (what keeps it reached), c what is written (its
 // C name cast, or an adapter's)
@@ -168,10 +168,9 @@ resource AllocNode { ctype: string, rec: string, is-record: bool, trace: string,
 record MakeNode { ctype: string, fields: list<string>, parts: list<Node>, }
 // fixed: a fixed-length list's (list.items[index]), else a list's heap items
 record ListGetNode { list: Node, index: Node, ctype: string, fixed: bool, }
-// shows: the C func that shows each piece
+// formatters: how each piece is shown
 record InterpNode { parts: list<Node>, formatters: list<Formatter>, }
 
-// a local: its type, and its yel name ("" for a temporary)
 // a local: its type, its C name's stem, and the binding it is (none: one codegen made)
 resource IrLocal { ty: Type, name: string, binding: option<Mark>, }
 
@@ -263,14 +262,14 @@ assign: func(dest: s64, value: Node) -> Node {
     )
 }
 
-// a constant's truth: 1, 0, or -1 (not a constant)
-truth: func(node: Node) -> s64 {
+// a constant's truth (none: not a constant)
+constant-truth: func(node: Node) -> option<bool> {
     match node.kind {
         const(constant) => match constant {
-            bool(value) => if value { 1 } else { 0 },
-            _ => -1,
+            bool(value) => some(value),
+            _ => none,
         },
-        _ => -1,
+        _ => none,
     }
 }
 
@@ -281,8 +280,10 @@ bin: func(op: string, ty: Type, left: Node, right: Node) -> Node {
 // !: of a constant, its opposite; of a !, what that turns
 un: func(op: string, ty: Type, inner: Node) -> Node {
     if op == "!" {
-        let known = truth(inner);
-        if known >= 0 { return bool-const(known == 0); }
+        match constant-truth(inner) {
+            some(value) => { return bool-const(!value); }
+            none => {}
+        }
         match inner.kind {
             un(negation) => { if negation.op == "!" { return negation.a; } }
             _ => {}
@@ -310,8 +311,10 @@ store: func(target: Node, value: Node) -> Node {
 
 // an if: on a constant, the branch taken; with no yes, the test turned
 if-stmt: func(test: Node, yes: list<Node>, no: list<Node>) -> Node {
-    let known = truth(test);
-    if known >= 0 { return block-stmt(if known == 1 { yes } else { no }, -1); }
+    match constant-truth(test) {
+        some(taken) => { return block-stmt(if taken { yes } else { no }, -1); }
+        none => {}
+    }
     if yes.len() == 0 && no.len() > 0 { return if-stmt(un("!", Type.bool-type, test), no, []); }
     new-node(Kind.if({ test: test, yes: yes, no: no, }), Type.unit-type, test.fx)
 }
@@ -518,5 +521,5 @@ reads: func(node: Node, out: list<s64>) {
 // a body's statements replaced by others, in place (other nodes may hold the list)
 replace-body: func(body: list<Node>, by: list<Node>) {
     for position in 0..body.len() { body.pop(); }
-    for node in by { body.push(node); }
+    body.extend(by);
 }

@@ -82,7 +82,7 @@ module gen {
                         _ => args.push(top-expr(rendering, argument)),
                     }
                 }
-                if find-byte(called.c-name, 36) != none || called.c-name.byte-at(0) == 40 { return expand(called.c-name, args); }
+                if is-template(called.c-name) { return expand(called.c-name, args); }
                 "{called.c-name}({args.join(", ")})"
             }
             make(made) => {
@@ -181,20 +181,14 @@ module gen {
         let sign = if (bits >> 63) != 0 { "-" } else { "" };
         let exponent = ((bits >> 52) & 2047) as s64;
         let fraction = bits & 4503599627370495;
-        let digits = "0123456789abcdef";
-        let hex: list<string> = [];
-        for position in 0..13 {
-            let digit = ((fraction >> (((12 - position) * 4) as u64)) & 15) as s64;
-            hex.push(digits.substring(digit, digit + 1));
-        }
         let written = if exponent == 2047 {
             if fraction != 0 { "NAN" } else { "({sign}INFINITY)" }
         } else if exponent == 0 && fraction == 0 {
             "{sign}0.0"
         } else if exponent == 0 {
-            "{sign}0x0.{hex.join("")}p-1022"
+            "{sign}0x0.{fraction:013x}p-1022"
         } else {
-            "{sign}0x1.{hex.join("")}p{exponent - 1023}"
+            "{sign}0x1.{fraction:013x}p{exponent - 1023}"
         };
         if single { "((float){written})" } else { "((double){written})" }
     }
@@ -235,11 +229,7 @@ module gen {
         for node in body {
             render-stmt(rendering, node);
             let ends = match node.kind {
-                return(_) => true,
-                break(_) => true,
-                continue(_) => true,
-                unreachable(_) => true,
-                halt => true,
+                return(_) | break(_) | continue(_) | unreachable(_) | halt => true,
                 _ => false,
             };
             if ends { return; }
@@ -283,7 +273,7 @@ module gen {
                 }
             }
             // an intrinsic's value not used: a cast says so (C warns of an unused comma)
-            call(called) => line(rendering, if find-byte(called.c-name, 36) != none || called.c-name.byte-at(0) == 40 { "(void){render-expr(rendering, node)};" } else { "{render-expr(rendering, node)};" }),
+            call(called) => line(rendering, if is-template(called.c-name) { "(void){render-expr(rendering, node)};" } else { "{render-expr(rendering, node)};" }),
             call-ref(_) => line(rendering, "{render-expr(rendering, node)};"),
             if(branch) => {
                 if branch.yes.len() == 0 && branch.no.len() == 0 { return; }
@@ -384,7 +374,6 @@ module gen {
 
     // ================================================================ a func
 
-    // a func as C: its declaration's line into protos, and its definition into out
     // an async func: a state machine. Its frame (Q_<name>: the task's header, its result, every
     // local, so they last while it waits; traced by the collector), its start (s_<name>: a frame
     // made, its arguments in it) and its step (the C func: back to the state it left, on until it
@@ -466,6 +455,7 @@ module gen {
         emit-func(generator, signature, rendering.lines, out);
     }
 
+    // a func as C: its declaration's line into protos, and its definition into out
     render-func: func(generator: Gen, function: IrFunc, out: list<string>) {
         let rendering: Render = {
             g: generator,
@@ -500,8 +490,7 @@ module gen {
         }
         // a closure's C function takes the environment it was made in first
         let params: list<string> = if function.closure { ["void *y_env",] } else { [] };
-        let is-param: list<bool> = [];
-        for local in 0..function.locals.len() { is-param.push(false); }
+        let is-param = function.locals.map({ _ -> false });
         for parameter in function.params {
             params.push("{c-type(generator, function.locals[parameter].ty)} {local-c(function, parameter)}");
             is-param[parameter] = true;
@@ -546,8 +535,7 @@ module gen {
         render-stmts(rendering, function.body);
         // a body that gets to its end (a helper's: a trace, a lowering) pops its frame there too
         let ends = function.body.len() > 0 && match function.body.last().kind {
-            return(_) => true,
-            halt => true,
+            return(_) | halt => true,
             _ => false,
         };
         if rendering.framed && !ends { line(rendering, "y_top = yf.prev;"); }

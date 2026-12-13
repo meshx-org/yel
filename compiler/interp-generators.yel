@@ -1,0 +1,242 @@
+// Part of the interpreter's module (interp.yel): generators, each run on from where it was until
+// its next yield.
+
+// a generator called: its frames (where its body is, innermost last; none left: done), its own
+// cells, and the bindings and func it runs in
+resource Generator {
+    frames: list<GenFrame>,
+    cells: Frame,
+    bindings: Bindings,
+    running: string,
+    done: bool,
+}
+
+// where a generator's body is: a block at its next statement; a loop; a for over a range (its next
+// value, its last), a list (its next index) or another generator
+variant GenFrame {
+    block(BlockAt),
+    loop(Loop),
+    range(RangeAt),
+    items(ItemsAt),
+    values(ValuesAt),
+}
+
+resource BlockAt { block: Block, next: s64, }
+resource RangeAt { node: For, at: u64, to: u64, kind: number-kind, inclusive: bool, }
+resource ItemsAt { node: For, items: Items, next: s64, }
+resource ValuesAt { node: For, from: Generator, }
+
+module interp {
+    // ---------------------------------------------------------------- generators
+
+    // a generator's call: its parameters bound, its body not begun (calling one runs nothing)
+    @(private) made-generator: func(run: Interp, function: Func, args: list<Value>) -> Value {
+        let generator: Generator = { frames: [GenFrame.block({ block: function.body, next: 0, }),], cells: { cells: [], family: function.name, }, bindings: function.bindings, running: function.name, done: false, };
+        let caller-cells = run.cells;
+        run.cells = generator.cells;
+        bind-params(run, function, args);
+        run.cells = caller-cells;
+        Value.seq(generator)
+    }
+
+    // a generator's next value: its body run on from where it was until a yield (some), or to its
+    // end or a return (none, and done)
+    @(private) step: func(run: Interp, generator: Generator) -> option<Value> {
+        if generator.done { return none; }
+        let caller = aside(run);
+        let flow = run.flow;
+        run.cells = generator.cells;
+        run.bindings = generator.bindings;
+        run.running = generator.running;
+        run.flow = Flow.normal;
+        let given = advance(run, generator);
+        restore(run, caller);
+        run.flow = flow;
+        if given == none { generator.done = true; }
+        given
+    }
+
+    @(private) advance: func(run: Interp, generator: Generator) -> option<Value> {
+        loop {
+            if generator.frames.len() == 0 { return none; }
+            let top = generator.frames.last();
+            match top {
+                block(at) => {
+                    if at.next >= at.block.stmts.len() {
+                        let _ = generator.frames.pop();
+                        continue;
+                    }
+                    let statement = at.block.stmts[at.next];
+                    at.next += 1;
+                    match gen-stmt(run, generator, statement) {
+                        some(value) => { return some(value); }
+                        none => {}
+                    }
+                }
+                loop(repeat) => generator.frames.push(GenFrame.block({ block: repeat.body, next: 0, })),
+                range(range) => {
+                    if range-empty(range.at, range.to, range.kind, range.inclusive) {
+                        let _ = generator.frames.pop();
+                        continue;
+                    }
+                    bind-mark(run, range.node.mark, int-value(range.at, range.kind));
+                    // (an inclusive range at its kind's greatest ends after this turn, not wrapping)
+                    if range.inclusive && range.at == range.to { range.inclusive = false; } else { range.at = range.at + 1; }
+                    generator.frames.push(GenFrame.block({ block: range.node.body, next: 0, }));
+                }
+                items(items) => {
+                    if items.next >= items.items.items.len() {
+                        let _ = generator.frames.pop();
+                        continue;
+                    }
+                    bind-mark(run, items.node.mark, copied(items.items.items[items.next]));
+                    items.next += 1;
+                    generator.frames.push(GenFrame.block({ block: items.node.body, next: 0, }));
+                }
+                values(values) => {
+                    match step(run, values.from) {
+                        some(value) => {
+                            bind-mark(run, values.node.mark, copied(value));
+                            generator.frames.push(GenFrame.block({ block: values.node.body, next: 0, }));
+                        }
+                        none => { let _ = generator.frames.pop(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // a statement of a generator's body: one with no yield in it run as any is (then a return, a
+    // break or a continue taken); one with a yield in it taken apart, its block a frame
+    @(private) gen-stmt: func(run: Interp, generator: Generator, statement: Stmt) -> option<Value> {
+        if !stmt-yields(statement) {
+            exec(run, statement);
+            settle(run, generator);
+            return none;
+        }
+        match statement {
+            expr-stmt(expression-statement) => gen-expr(run, generator, expression-statement.value),
+            for-stmt(for-statement) => {
+                let start = eval(run, for-statement.start);
+                match for-statement.stop {
+                    some(stop-expr) => {
+                        let (from, to, kind) = range-bounds(start, eval(run, stop-expr));
+                        generator.frames.push(GenFrame.range({ node: for-statement, at: from, to: to, kind: kind, inclusive: for-statement.inclusive, }));
+                    }
+                    none => match start {
+                        list(xs) => generator.frames.push(GenFrame.items({ node: for-statement, items: xs, next: 0, })),
+                        seq(inner) => generator.frames.push(GenFrame.values({ node: for-statement, from: inner, })),
+                        _ => stop("yelc run: a for over what is no list"),
+                    },
+                }
+                none
+            }
+            loop-stmt(loop-statement) => {
+                generator.frames.push(GenFrame.loop(loop-statement));
+                none
+            }
+            _ => stop("yelc run: a yield where the interpreter does not take one yet"),
+        }
+    }
+
+    // an expression statement with a yield in it: the yield itself, or a block, an if or a match
+    // whose taken branch holds one
+    @(private) gen-expr: func(run: Interp, generator: Generator, expression: Expr) -> option<Value> {
+        match expression.kind {
+            yield-expr(yielded) => {
+                let value = eval(run, yielded);
+                settle(run, generator);
+                if generator.frames.len() == 0 { return none; }
+                some(value)
+            }
+            block(block) => {
+                generator.frames.push(GenFrame.block({ block: block, next: 0, }));
+                none
+            }
+            if-else(if-else) => {
+                if truthy(eval(run, if-else.cond)) {
+                    generator.frames.push(GenFrame.block({ block: if-else.then, next: 0, }));
+                } else {
+                    match if-else.otherwise {
+                        some(block) => generator.frames.push(GenFrame.block({ block: block, next: 0, })),
+                        none => {}
+                    }
+                }
+                none
+            }
+            match-expr(match-expression) => {
+                let value = eval(run, match-expression.value);
+                gen-expr(run, generator, fitting-arm(run, match-expression.arms, value).body)
+            }
+            _ => {
+                let _ = eval(run, expression);
+                settle(run, generator);
+                none
+            }
+        }
+    }
+
+    // a return, break or continue a statement left: a return ends the generator; a break leaves
+    // the innermost loop or for, a continue goes on to its next turn
+    @(private) settle: func(run: Interp, generator: Generator) {
+        match run.flow {
+            normal => {}
+            returned(_) => {
+                generator.frames = [];
+                run.flow = Flow.normal;
+            }
+            broke => {
+                run.flow = Flow.normal;
+                loop {
+                    if generator.frames.len() == 0 { break; }
+                    let top = generator.frames.pop();
+                    match top {
+                        block(_) => {}
+                        _ => { break; }
+                    }
+                }
+            }
+            continued => {
+                run.flow = Flow.normal;
+                loop {
+                    if generator.frames.len() == 0 { break; }
+                    match generator.frames.last() {
+                        block(_) => { let _ = generator.frames.pop(); }
+                        _ => { break; }
+                    }
+                }
+            }
+        }
+    }
+
+    // whether a statement, or an expression, holds a yield (not inside a closure: that is its own)
+    @(private) stmt-yields: func(statement: Stmt) -> bool {
+        match statement {
+            let-stmt(let-statement) => expr-yields(let-statement.value),
+            let-pattern(let-pattern) => expr-yields(let-pattern.value),
+            return-stmt(return-statement) => expr-yields(return-statement),
+            expr-stmt(expression-statement) => expr-yields(expression-statement.value),
+            for-stmt(for-statement) => block-yields(for-statement.body),
+            loop-stmt(loop-statement) => block-yields(loop-statement.body),
+            assign(assignment) => expr-yields(assignment.value),
+            assign-field(field-assignment) => expr-yields(field-assignment.value),
+            break-stmt => false,
+            continue-stmt => false,
+        }
+    }
+
+    @(private) block-yields: func(block: Block) -> bool { block.stmts.any({ statement -> stmt-yields(statement) }) }
+
+    @(private) expr-yields: func(expression: Expr) -> bool {
+        match expression.kind {
+            yield-expr(_) => true,
+            block(block) => block-yields(block),
+            if-else(if-else) => block-yields(if-else.then) || match if-else.otherwise {
+                some(block) => block-yields(block),
+                none => false,
+            },
+            match-expr(match-expression) => match-expression.arms.any({ arm -> expr-yields(arm.body) }),
+            _ => false,
+        }
+    }
+}
