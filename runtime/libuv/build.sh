@@ -1,9 +1,13 @@
 #!/bin/sh
-# libuv compiled into $1/libuv.a (once: an archive already there is kept), for this system
+# libuv compiled into $1/libuv.a, for this system: once, and again only when what goes into it
+# changed (its sources, this script, the C compiler: the stamp beside it, as bootstrap.sh stamps
+# yel.o), so a build/ restored from a cache is never stale
 set -e
 out=${1:-build}
-[ -f "$out/libuv.a" ] && exit 0
 here=$(cd "$(dirname "$0")" && pwd)
+stamp="$(find "$here" -type f | LC_ALL=C sort | xargs cat | cksum) ${CC:-cc}"
+[ -f "$out/libuv.a" ] && [ "$(cat "$out/libuv.a.stamp" 2> /dev/null)" = "$stamp" ] && exit 0
+rm -f "$out/libuv.a" "$out/libuv.a.stamp"
 mkdir -p "$out/libuv-objects"
 common="fs-poll idna inet random strscpy strtok thread-common threadpool timer uv-common uv-data-getter-setters version
 unix/async unix/core unix/dl unix/fs unix/getaddrinfo unix/getnameinfo unix/loop-watcher unix/loop unix/pipe unix/poll
@@ -24,3 +28,4 @@ for f in $common $system; do
 	objects="$objects $o"
 done
 ar rcs "$out/libuv.a" $objects
+echo "$stamp" > "$out/libuv.a.stamp"
