@@ -122,10 +122,10 @@
   function: (member_expression member: (identifier) @function.method))
 
 (case_pattern name: (identifier) @constructor)
-(case_pattern name: (member_expression member: (identifier) @constructor))
 (wildcard_pattern) @variable.special
 
-(attribute "@" @attribute)
+; (as Odin's grammar has them: the @ a keyword's, the names in it attributes')
+(attribute "@" @keyword)
 (attribute name: (identifier) @attribute)
 (attribute_argument name: (identifier) @attribute)
 

@@ -30,7 +30,11 @@ const PREC = {
 // every keyword, a member's or a case's name after . or before ( (Kind.if(c), if(x) => ...)
 const KEYWORDS = ["if", "else", "match", "for", "in", "return", "break", "continue", "let", "as", "is", "true", "false"];
 
-const CONTEXTUAL = [
+// the types that take arguments (list<T>, map<K, V>, result<T, E>): compiler/grammar.yel's
+// type-args; names elsewhere (let list = …, xs.map(…))
+const GENERICS = ["list", "map", "set", "option", "result", "tuple", "stream", "future", "seq", "writer"];
+
+const CONTEXTUAL = [...GENERICS,
   "start", "wait", "yield", "module", "view", "package", "from", "include", "extern", "async",
   "loop", "distinct", "const", "type", "readonly", "never", "resource", "record", "variant",
   "enum", "flags", "on", "key", "style", "widget",
@@ -56,11 +60,13 @@ module.exports = grammar({
   word: ($) => $.identifier,
 
   conflicts: ($) => [
-    [$.closure_parameter, $.field_shorthand],
-    [$._pattern, $._expression],
-    [$.record_pattern, $.record_expression],
-    [$.scoped_type, $._expression],
-    [$.list_pattern, $.list_expression],
+    // a contextual keyword where an expression starts: a name's, or what it starts (wait x,
+    // start f(x)), or a type's (a generic's name, never)
+    [$._expression_name, $.never_type, $._type_name],
+    [$._name, $._expression_name],
+    [$._expression_name, $._type_name],
+    [$._expression_name, $.wait_expression],
+    [$._expression_name, $.start_expression],
     [$._block_statement, $._expression],
     [$._type, $.union_type],
     [$._type_member, $._literal],
@@ -68,22 +74,15 @@ module.exports = grammar({
     [$.anonymous_record_type, $.block],
     [$.negative_number, $._literal],
     [$.field_type, $.closure_parameter],
-    [$._name, $.yield_expression],
     // style.name: value or on.name: value (an attribute) or style.View { (another view's tag,
     // module style or on)
     [$._name, $.view_attribute],
     // on.name: T (a callback field) or on (a field's name)
     [$._name, $.view_field],
-    [$._type_member, $._pattern],
-    [$._name, $.start_expression],
-    [$._name, $.wait_expression],
     [$._expression, $.start_expression],
     [$.never_type, $._type_name],
     [$._name, $._type_name],
     [$._name, $.never_type, $._type_name],
-    [$._name, $._type_name, $.yield_expression],
-    [$._type_name, $.function_type],
-    [$._expression, $.field_shorthand],
   ],
 
   rules: {
@@ -114,6 +113,11 @@ module.exports = grammar({
     // a name: an identifier, or a contextual keyword where it names something
     _name: ($) => choice($.identifier, alias(choice(...CONTEXTUAL), $.identifier)),
 
+    // a name where an expression starts: any but yield (yield there is always a yield: a
+    // declaration may still be named yield)
+    _expression_name: ($) =>
+      choice($.identifier, alias(choice(...CONTEXTUAL.filter((word) => word !== "yield")), $.identifier)),
+
     // ---- declarations
 
     // @(private), @(private="file"), @c(name = "...", gives = "s"), @primitive
@@ -121,7 +125,7 @@ module.exports = grammar({
       seq(
         "@",
         choice(
-          seq(field("name", $._name), optional($.attribute_arguments)),
+          seq(field("name", $._name), $.attribute_arguments),
           $.attribute_arguments,
         ),
       ),
@@ -374,6 +378,8 @@ module.exports = grammar({
         $.readonly_type,
         $.range_type,
         $.string,
+        $.char,
+        $.boolean,
         $.number,
         $.negative_number,
         $.never_type,
@@ -410,11 +416,13 @@ module.exports = grammar({
       seq(field("module", $._name), ".", field("name", $._type_name)),
 
     // list<T>, list<T, 3>, map<K, V>, result<_, string>, option<T>, stream<u8>
+    // list<T>, list<T, 3>, list<T, ?>, map<K, V>, result<_, string>, option<T>, stream<u8>: one of
+    // the types that take arguments (result alone is one too: a named type)
     generic_type: ($) =>
       prec(
         1,
         seq(
-          field("name", choice($._type_name, $.scoped_type)),
+          field("name", alias(choice(...GENERICS), $.type_identifier)),
           "<",
           commaSep1(choice($._type, "_", "?")),
           ">",
@@ -424,12 +432,11 @@ module.exports = grammar({
     function_type: ($) =>
       prec.right(
         seq(
-          optional("async"),
           "func",
           "(",
           commaSep($._type),
           ")",
-          optional(seq("->", field("result", $._type_member))),
+          optional(seq("->", field("result", $._type))),
         ),
       ),
 
@@ -467,12 +474,22 @@ module.exports = grammar({
     // an if, a match or a block that starts a statement is the statement (no ; after it)
     _block_statement: ($) => choice($.if_expression, $.match_expression, $.block),
 
+    // let name = value; let name: T = value; let { a, b: c } = …, let (a, b) = …, let _ = …: a
+    // name, or a pattern its names binding
     let_statement: ($) =>
       seq(
         "let",
-        field("pattern", $._pattern),
+        field("pattern", choice(
+          $._name,
+          $.record_pattern,
+          $.tuple_pattern,
+          $.parenthesized_pattern,
+          $.wildcard_pattern,
+          $.unit_expression,
+        )),
         optional(seq(":", field("type", $._type))),
-        optional(seq("=", field("value", $._expression))),
+        "=",
+        field("value", $._expression),
         ";",
       ),
 
@@ -491,13 +508,13 @@ module.exports = grammar({
     continue_statement: (_) => seq("continue", ";"),
 
     for_statement: ($) =>
-      seq("for", field("pattern", $._pattern), "in", field("over", $._iterable), field("body", $.block)),
+      seq("for", field("pattern", $._name), "in", field("over", $._iterable), field("body", $.block)),
 
     wait_for_statement: ($) =>
       seq(
         "wait",
         "for",
-        field("pattern", $._pattern),
+        field("pattern", $._name),
         "in",
         field("over", $._expression),
         field("body", $.block),
@@ -516,7 +533,7 @@ module.exports = grammar({
 
     _expression: ($) =>
       choice(
-        $._name,
+        $._expression_name,
         $._literal,
         $.directive,
         $.binary_expression,
@@ -560,7 +577,8 @@ module.exports = grammar({
         ),
       ),
 
-    regex_flags: (_) => token.immediate(/[a-z]+/),
+    // (its letters right after the /, as yelc's lexer takes them: /a.b/is is flags, not an is)
+    regex_flags: (_) => token.immediate(prec(1, /[A-Za-z]+/)),
 
     boolean: (_) => choice("true", "false"),
 
@@ -589,7 +607,8 @@ module.exports = grammar({
         token.immediate('"'),
       ),
 
-    string_content: (_) => token.immediate(prec(1, /[^"\\{\n]+/)),
+    // (its line breaks too: a string may span lines, as yelc's lexer reads one)
+    string_content: (_) => token.immediate(prec(1, /[^"\\{]+/)),
 
     // c"...": a { starts an interpolation only before a name or a (
     c_string: ($) =>
@@ -671,9 +690,12 @@ module.exports = grammar({
         seq(
           field("object", $._expression),
           ".",
-          field("member", choice($._name, $.number, alias(choice(...KEYWORDS), $.identifier))),
+          field("member", choice($._name, alias($._tuple_index, $.number), alias(choice(...KEYWORDS), $.identifier))),
         ),
       ),
+
+    // t.0: a tuple's field, digits only (t.0.1 is two fields, not t and 0.1)
+    _tuple_index: (_) => token(prec(2, /[0-9]+/)),
 
     index_expression: ($) =>
       prec(PREC.postfix, seq(field("object", $._expression), token.immediate("["), field("index", $._expression), "]")),
@@ -688,9 +710,9 @@ module.exports = grammar({
 
     list_expression: ($) => seq("[", commaSep($._expression), "]"),
 
-    // { x: 1, y }, as a record's literal (or an anonymous record's)
+    // { x: 1, y: 2 }, as a record's literal (or an anonymous record's): each field name: value
     record_expression: ($) =>
-      seq("{", commaSep1(choice($.field_initializer, $.field_shorthand)), "}"),
+      seq("{", commaSep1($.field_initializer), "}"),
 
     field_initializer: ($) => seq(field("name", $._name), ":", field("value", $._expression)),
 
@@ -740,7 +762,7 @@ module.exports = grammar({
     // start f(x): a call begun (start before anything else is a name's: if start { ... })
     start_expression: ($) => seq("start", field("value", $.call_expression)),
 
-    yield_expression: ($) => prec.right(seq("yield", optional(field("value", $._expression)))),
+    yield_expression: ($) => prec.right(seq("yield", field("value", $._expression))),
 
     // ---- patterns
 
@@ -762,8 +784,8 @@ module.exports = grammar({
         $.negative_number,
         $.case_pattern,
         $.tuple_pattern,
+        $.parenthesized_pattern,
         $.record_pattern,
-        $.list_pattern,
         $.range_pattern,
         $.unit_expression,
       ),
@@ -773,38 +795,41 @@ module.exports = grammar({
     // let x, let { x, y }: the names a match arm binds
     binding_pattern: ($) => prec(1, seq("let", field("pattern", $._pattern))),
 
-    // some(x), circle(r), Shape.circle(r), Shape.dot, types.error-code.io (a bare name is an
-    // identifier: a case or a constant in a match, a binding in a let)
+    // some(x), circle(r), ok((a, b)): a case and its one pattern; a case with a keyword's name,
+    // if(c), func(f) (a bare name is an identifier: a case or a constant in a match, a binding in
+    // a let)
     case_pattern: ($) =>
       prec(
         1,
         choice(
           seq(
-            field("name", choice($._name, $.member_expression, alias(choice(...KEYWORDS), $.identifier))),
+            field("name", choice($._name, alias(choice(...KEYWORDS, "func"), $.identifier))),
             token.immediate("("),
-            commaSep($._match_pattern),
+            $._match_pattern,
             ")",
           ),
-          field("name", $.member_expression),
         ),
       ),
 
-    tuple_pattern: ($) => seq("(", $._match_pattern, ",", commaSep(choice($._match_pattern, $.rest_pattern)), ")"),
+    // (p): a pattern in parens (let (a) = …, (1) => …)
+    parenthesized_pattern: ($) => seq("(", $._match_pattern, ")"),
+
+    tuple_pattern: ($) => seq("(", $._match_pattern, ",", commaSep($._match_pattern), ")"),
 
     record_pattern: ($) => seq("{", commaSep1(choice($.field_pattern, $.field_shorthand, $.rest_pattern)), "}"),
 
     // ...rest: the fields (or items) not named
-    rest_pattern: ($) => seq("...", optional(field("name", $._name))),
+    rest_pattern: ($) => seq("...", field("name", $._name)),
 
     field_pattern: ($) => seq(field("name", $._name), ":", field("pattern", $._match_pattern)),
 
-    list_pattern: ($) => seq("[", commaSep(choice($._match_pattern, $.rest_pattern)), "]"),
 
+    // 1..=9, 'a'..'z', "a".."c" (a string's range: compared as text)
     range_pattern: ($) =>
       seq(
-        choice($.number, $.char, $.negative_number),
+        choice($.number, $.char, $.negative_number, $.string),
         choice("..", "..="),
-        choice($.number, $.char, $.negative_number),
+        choice($.number, $.char, $.negative_number, $.string),
       ),
   },
 });
