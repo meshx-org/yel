@@ -70,8 +70,9 @@ main: func() {
 
 ## Install
 
-Pre-alpha builds for Linux and macOS, x64 and arm64, from the
-[releases](https://github.com/meshx-org/yel/releases).
+Pre-alpha builds for Linux (x64 and arm64) and macOS on Apple silicon (arm64), from the
+[releases](https://github.com/meshx-org/yel/releases). On an Intel Mac, build from source
+(pre-alpha-2 is the last release with an Intel macOS build).
 
 **Homebrew** (macOS, Linux):
 
