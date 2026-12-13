@@ -384,7 +384,7 @@
       "begin": "(?<![\\w%.])(from)(?=\\s*\")",
       "beginCaptures": {
         "1": {
-          "name": "keyword.control.import.yel"
+          "name": "keyword.other.import.yel"
         }
       },
       "end": ";",
@@ -402,7 +402,7 @@
         },
         {
           "match": "(?<![\\w%.])(?:include|as)(?![\\w]|-\\w)",
-          "name": "keyword.control.import.yel"
+          "name": "keyword.other.import.yel"
         },
         {
           "match": "%?[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*",
@@ -1160,7 +1160,7 @@
         },
         {
           "match": "(?<![\\w%.])(?:from|include)(?![\\w]|-\\w)(?!\\s*:(?!:)|\\()",
-          "name": "keyword.control.import.yel"
+          "name": "keyword.other.import.yel"
         },
         {
           "match": "(?<![\\w%.])(?:as\\?|as|is)(?![\\w]|-\\w)",

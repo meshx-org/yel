@@ -206,13 +206,13 @@ const grammar = {
     // from "yel:ui" include dom, json as j;
     include: {
       begin: String.raw`${START}(from)(?=\s*")`,
-      beginCaptures: { 1: { name: "keyword.control.import.yel" } },
+      beginCaptures: { 1: { name: "keyword.other.import.yel" } },
       end: ";",
       endCaptures: { 0: { name: "punctuation.terminator.yel" } },
       patterns: [
         { include: "#comment" },
         { include: "#string" },
-        { match: word(["include", "as"]), name: "keyword.control.import.yel" },
+        { match: word(["include", "as"]), name: "keyword.other.import.yel" },
         { match: ID, name: "entity.name.namespace.yel" },
         { include: "#punctuation" },
       ],
@@ -541,7 +541,7 @@ const grammar = {
         { match: word(["async", "extern", "distinct", "readonly"]) + NOT_NAMED, name: "storage.modifier.yel" },
         { match: word(["record", "resource", "variant", "enum", "flags", "type", "const", "module", "view", "widget"]) + NOT_NAMED + String.raw`(?=\s+[%A-Za-z_])`, name: "storage.type.yel" },
         { match: word(["package"]) + NOT_NAMED, name: "keyword.other.package.yel" },
-        { match: word(["from", "include"]) + NOT_NAMED, name: "keyword.control.import.yel" },
+        { match: word(["from", "include"]) + NOT_NAMED, name: "keyword.other.import.yel" },
         { match: String.raw`${START}(?:as\?|as|is)${END}`, name: "keyword.operator.cast.yel" },
         { match: word(["never"]), name: "support.type.never.yel" },
       ],
