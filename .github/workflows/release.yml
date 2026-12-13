@@ -5,7 +5,8 @@ name: Release
 # 2026-10-06)", what yelc --version says: build.yel's -Dversion, from YEL_VERSION, embedded in the
 # compiler), the compiler bootstrapped and tested on each target's own runner at -O2, each archive
 # made and checked by tools/package.sh, then a GitHub pre-release with every archive and the
-# commits since the last one, and the Homebrew formula (Formula/yel.rb) written for it.
+# commits since the last one, and a formula-update dispatch to meshx-org/homebrew-tap, which opens
+# the PR that moves its Formula/yel.rb to the release.
 on:
   workflow_dispatch:
 
@@ -157,34 +158,30 @@ jobs:
             --prerelease \
             *.tar.gz
 
-  # the Homebrew formula (this repository is its tap) for the release: its archives' URLs and
-  # SHA-256s, committed to main (a push by the workflow's own token starts no workflow)
-  formula:
+  # the Homebrew formula: meshx-org/homebrew-tap writes Formula/yel.rb for the release and opens
+  # its PR (see its RELEASE.md). This only tells it to, with an octo-sts token whose trust policy
+  # there (.github/chainguard/yel-release.sts.yaml) grants this workflow on main the dispatch. A
+  # failure here does not fail the release: run the tap's formula update by hand then.
+  homebrew:
     needs: [prepare, release]
     runs-on: ubuntu-24.04
+    continue-on-error: true
     permissions:
-      # the formula's commit, pushed to main
-      contents: write
+      # exchanged with octo-sts for the dispatch token
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: get a dispatch token from octo-sts
+        id: octo-sts
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
         with:
-          ref: main
-      - name: download archives
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: release-*
-          path: out
-          merge-multiple: true
-      - name: write and commit the formula
+          scope: meshx-org/homebrew-tap
+          identity: yel-release
+      - name: dispatch the formula update
         env:
+          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          mkdir -p Formula
-          tools/formula.sh "$TAG" out > Formula/yel.rb
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add Formula/yel.rb
-          if git diff --cached --quiet; then echo 'formula: unchanged'; exit 0; fi
-          git commit -m "chore: Homebrew formula for $TAG"
-          git push origin HEAD:main
-
+          gh api repos/meshx-org/homebrew-tap/dispatches \
+            -f event_type=formula-update \
+            -f 'client_payload[formula]=yel' \
+            -f "client_payload[tag]=$TAG"
