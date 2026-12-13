@@ -71,7 +71,7 @@ module gen {
     }
 
     // whether what is being written is async (a wait may be written here)
-    in-async: func(g: Gen) -> bool { g.asyncs.len() > 0 && g.asyncs[g.asyncs.len() - 1] }
+    in-async: func(g: Gen) -> bool { g.asyncs.len() > 0 && g.asyncs.last() }
 
     // the { and } a program's text holds (in yel's strings, a { starts an interpolation)
     lb: func() -> string { from-byte(123) }
@@ -85,11 +85,11 @@ module gen {
     pop-scope: func(g: Gen) { g.scopes.pop(); }
 
     bind: func(g: Gen, name: string, t: Ty, mutable: bool) {
-        g.scopes[g.scopes.len() - 1].push({ name: name, ty: t, mutable: mutable, readonly: false, });
+        g.scopes.last().push({ name: name, ty: t, mutable: mutable, readonly: false, });
     }
 
     bind-readonly: func(g: Gen, name: string, t: Ty) {
-        g.scopes[g.scopes.len() - 1].push({ name: name, ty: t, mutable: false, readonly: true, });
+        g.scopes.last().push({ name: name, ty: t, mutable: false, readonly: true, });
     }
 
     // the locals of type t in scope (readonly ones only where asked)
@@ -127,7 +127,7 @@ module gen {
     hoist: func(g: Gen, t: Ty, depth: s64) -> string {
         let value = exprs.expr(g, t, depth, true);
         let name = fresh(g, "h");
-        g.pending[g.pending.len() - 1].push("let {name}: {types.show(t)} = {value};");
+        g.pending.last().push("let {name}: {types.show(t)} = {value};");
         bind(g, name, t, false);
         name
     }
@@ -137,7 +137,7 @@ module gen {
     hoist-hidden: func(g: Gen, t: Ty, depth: s64) -> string {
         let value = exprs.expr(g, t, depth, true);
         let name = fresh(g, "h");
-        g.pending[g.pending.len() - 1].push("let {name}: {types.show(t)} = {value};");
+        g.pending.last().push("let {name}: {types.show(t)} = {value};");
         name
     }
 

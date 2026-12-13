@@ -760,13 +760,13 @@ module exprs {
             let call = "{f.name}({args.join(", ")})";
             if dice.chance(g.dice, 50) { return "(wait {call})"; }
             let future = gen.fresh(g, "fut");
-            g.pending[g.pending.len() - 1].push("let {future} = start {call};");
+            g.pending.last().push("let {future} = start {call};");
             return "(wait {future})";
         }
         // x.f(a): the first argument first, at times (not a module's func)
         if args.len() > 0 && !f.name.contains(".") && dice.chance(g.dice, 25) {
             let first = if generic || f.readonly[0] { args[0] } else { expr(g, ps[0], d, false) };
-            return "{parens(first)}.{f.name}({args.slice(1, args.len()).join(", ")})";
+            return "{parens(first)}.{f.name}({args.tail(1).join(", ")})";
         }
         "{f.name}({args.join(", ")})"
     }

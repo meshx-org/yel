@@ -43,7 +43,7 @@ module gen {
     // run); such a call is kept on its own (no value of it to assign), then a halt
     add: func(coding: Codegen, node: Node) {
         if coding.out.len() > 0 {
-            match coding.out[coding.out.len() - 1].kind {
+            match coding.out.last().kind {
                 halt => { return; }
                 _ => {}
             }
@@ -154,7 +154,7 @@ module gen {
     declare: func(coding: Codegen, ty: Type, name: string, mark: Mark) -> Var {
         let value: Var = { local: -1, env: none, field: "", ty: ty, };
         if mark.captured {
-            let environment = coding.chain[coding.chain.len() - 1].env;
+            let environment = coding.chain.last().env;
             // a name its unit binds twice (in two blocks) is two fields
             let field = name;
             for index in 1..environment.fields.len() + 2 {
@@ -168,7 +168,7 @@ module gen {
             value.local = new-local(coding, ty, name);
             coding.f.locals[value.local].binding = some(mark);
         }
-        coding.scopes[coding.scopes.len() - 1].set(intern(name), value);
+        coding.scopes.last().set(intern(name), value);
         value
     }
 
@@ -181,7 +181,7 @@ module gen {
             let variable = declare(coding, ty, name, mark);
             stores.push(write-var(coding, variable, local-node(coding, slot)));
         } else {
-            coding.scopes[coding.scopes.len() - 1].set(intern(name), { local: slot, env: none, field: "", ty: ty, });
+            coding.scopes.last().set(intern(name), { local: slot, env: none, field: "", ty: ty, });
         }
         slot
     }
@@ -193,10 +193,7 @@ module gen {
             let scope = coding.scopes[count - 1 - index];
             if scope.has(name) { return some(scope[name]); }
         }
-        match coding.parent {
-            some(payload) => lookup(payload, name),
-            none => none,
-        }
+        coding.parent.and-then({ payload -> lookup(payload, name) })
     }
 
     is-local: func(coding: Codegen, name: string) -> bool {
@@ -233,7 +230,7 @@ module gen {
 
     // an environment, reached from the innermost this func holds by its ups
     env-node: func(coding: Codegen, environment: Env) -> Node {
-        let innermost = coding.chain[coding.chain.len() - 1];
+        let innermost = coding.chain.last();
         let node = local-node(coding, innermost.local);
         let at = innermost.env;
         loop {
@@ -259,7 +256,7 @@ module gen {
         let up: option<Env> = none;
         let up-value: option<Node> = none;
         if coding.chain.len() > 0 {
-            let outer = coding.chain[coding.chain.len() - 1].env;
+            let outer = coding.chain.last().env;
             up = some(outer);
             up-value = some(env-node(coding, outer));
         }
@@ -310,17 +307,10 @@ module gen {
                     ),
                     none => {}
                 }
-                for node in then { out.push(node); }
+                out.extend(then);
                 out
             }
         }
-    }
-
-    concat: func(first: list<Node>, second: list<Node>) -> list<Node> {
-        let out: list<Node> = [];
-        for node in first { out.push(node); }
-        for node in second { out.push(node); }
-        out
     }
 
     // whether the expression names a variant, enum or flags type (Type in Type.case), not a local
@@ -471,7 +461,7 @@ module gen {
         };
         let env = null-const();
         if coding.chain.len() > 0 {
-            let outer = coding.chain[coding.chain.len() - 1].env;
+            let outer = coding.chain.last().env;
             let slot = new-local(inner, Type.named(intern(outer.rec)), "");
             fn.env-param = slot;
             inner.chain.push({ env: outer, local: slot, up-value: none, });
@@ -715,7 +705,7 @@ module gen {
                     return result-val(coding, expression, method.name, some(gen-expr(coding, method.target)));
                 }
                 let args = [method.target,];
-                for argument in method.args { args.push(argument); }
+                args.extend(method.args);
                 gen-call(coding, expression, method.name, args, method.type-args)
             }
             field(pinned) => {
@@ -1116,8 +1106,8 @@ module gen {
         let function = generator.funcs[function-key];
         let prefix: list<Node> = [];
         if function.is-extern {
-            if generator.wit-externs.has(function-key) { generator.wit-used.set(function-key, true); }
-            for argument in type-arg-nodes(generator, function-key, type-args) { prefix.push(argument); }
+            if generator.wit-externs.has(function-key) { generator.wit-used.add(function-key); }
+            prefix.extend(type-arg-nodes(generator, function-key, type-args));
         }
         for argument in args { let _ = generator.observed-reads.remove(argument); }
         let values = gen-operands(coding, args);
@@ -1197,7 +1187,7 @@ module gen {
     extern-call: func(generator: Gen, key: string, type-args: list<Type>, args: list<Node>, ty: Type) -> Node {
         let function = generator.funcs[key];
         let out = type-arg-nodes(generator, key, type-args);
-        for argument in args { out.push(argument); }
+        out.extend(args);
         runtime-call(function.c-name, out, ty)
     }
 
@@ -1330,7 +1320,7 @@ module gen {
             method(method) => {
                 if !is-type(coding, method.target) && generator.funcs.has(method.name) {
                     let args = [method.target,];
-                    for argument in method.args { args.push(argument); }
+                    args.extend(method.args);
                     add(coding, call-node(coding, method.name, args, method.type-args, expr-type(generator, expression)));
                 } else {
                     gen-expr(coding, expression);
@@ -1502,7 +1492,7 @@ module gen {
             call(call) => call.args,
             method(method) => {
                 let all: list<Expr> = [method.target,];
-                for argument in method.args { all.push(argument); }
+                all.extend(method.args);
                 all
             }
             _ => [],
@@ -1516,8 +1506,8 @@ module gen {
             generator.funcs[key].c-name
         };
         // a WIT async func: its wrapper (once the world imports it)
-        if generator.wit-externs.has(key) { generator.wit-used.set(key, true); }
-        temp(coding, call(key, "s" + step.substring(1, step.len()), args, given, fx().call))
+        if generator.wit-externs.has(key) { generator.wit-used.add(key); }
+        temp(coding, call(key, "s" + step.tail(1), args, given, fx().call))
     }
 
     // what a wait waits for, as a future: an async call begun here (stepped by the waiter, not the
@@ -1560,7 +1550,7 @@ module gen {
             // which was done first (each stepped or waited for); none yet: wait
             let s32-t = Type.num("s32");
             let pick-args: list<Node> = [int-const(futs.len(), s32-t),];
-            for pending in futs { pick-args.push(pending); }
+            pick-args.extend(futs);
             let first = temp(coding, call("", "yel_async_first", pick-args, s32-t, fx().call));
             add(coding, if-stmt(bin("<", bool-t, first, int-const(0, s32-t)), [suspend-stmt(state),], []));
             let slot = new-local(coding, expression-type, "");
@@ -2249,10 +2239,7 @@ module gen {
                     list-type(_) => {}
                     _ => { return none; }
                 }
-                match static-list(coding, resolved, items, true) {
-                    some(data) => some(StaticValue.list(data)),
-                    none => none,
-                }
+                static-list(coding, resolved, items, true).map({ data -> StaticValue.list(data) })
             }
             // a func that only makes a record of its parameters, given constants: that record
             call(call) => {

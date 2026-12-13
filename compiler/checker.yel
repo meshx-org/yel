@@ -16,7 +16,7 @@ resource Checker {
     // the declarations by key, as resolved here (the table the generator and an analysis read)
     symbols: Symbols,
     // the names of the WIT resources' methods (a call x.name(...) of one is looked up by x's type)
-    methods: map<string, bool>,
+    methods: set<string>,
     // the standard library's modules (by name: set.add names its module)
     std-modules: set<string>,
     // the builtins (the prelude's funcs and the standard library's) by name: their keys (a name
@@ -51,7 +51,7 @@ resource Checker {
     // the other names the scope binds are its own, seen anywhere), and the names the func being
     // checked assigns anywhere (never narrowed: a value tested once stays that value)
     narrows: list<set<Name>>,
-    assigned: map<Name, bool>,
+    assigned: set<Name>,
     scopes: list<map<Name, Type>>,
     // each scope's bindings' marks, and how many closures deep it is (a name read from a closure
     // deeper than its binding is captured); the closure depth and unit being checked
@@ -71,7 +71,7 @@ resource Checker {
     span: Span,
     // where the func being checked is written, and the prelude's names (reached from anywhere)
     scope: Scope,
-    prelude: map<string, bool>,
+    prelude: set<string>,
     // how many for loops enclose what is being checked (break and continue need one)
     loops: s64,
 }
@@ -120,7 +120,7 @@ module checker {
     // lower.yel's: one for each field of the view not @(private))
     no-prop: func(checking: Checker, module: string, setter: string, key: string) {
         let prefix = if setter.starts-with(PROP-AS) { PROP-AS } else { PROP-SETTER };
-        let prop = prop-name(setter.substring(prefix.len(), setter.len()));
+        let prop = prop-name(setter.tail(prefix.len()));
         // (items given: its children, which only a view with #children takes)
         if prop == "view-children" {
             let given = diagnostics.error(checking.span, "the view of module {module} takes no items: it has no #children", "");
@@ -131,7 +131,7 @@ module checker {
         let diagnostic = diagnostics.error(checking.span, "the view of module {module} has no prop {prop}", "");
         let props: list<string> = [];
         for candidate in funcs-of(checking, key) {
-            if candidate.starts-with(PROP-SETTER) { props.push(prop-name(candidate.substring(PROP-SETTER.len(), candidate.len()))); }
+            if candidate.starts-with(PROP-SETTER) { props.push(prop-name(candidate.tail(PROP-SETTER.len()))); }
         }
         let like = diagnostics.closest(prop, props);
         if like != "" { diagnostics.help(diagnostic, "did you mean {like}?"); }
@@ -169,22 +169,22 @@ module checker {
     // a widget's func not found (widget-Tag-what): told as what is missing. A widget not found is
     // told once, at its make (its attributes', events' and items' calls say nothing more)
     no-widget: func(checking: Checker, function-name: string) {
-        let rest = function-name.substring(WIDGET-FUNC.len(), function-name.len());
+        let rest = function-name.tail(WIDGET-FUNC.len());
         let dash = find-byte(rest, 45).unwrap-or(-1);
         if dash < 0 { type-error(checking, "no func {function-name}"); return; }
         let tag = rest.substring(0, dash);
-        let what = rest.substring(dash + 1, rest.len());
+        let what = rest.tail(dash + 1);
         let widgets: list<string> = [];
         let parts: list<string> = [];
         let known = false;
         for key in widget-modules(checking.scope) {
             for candidate in funcs-of(checking, key) {
                 if !candidate.starts-with(WIDGET-FUNC) { continue; }
-                let inner = candidate.substring(WIDGET-FUNC.len(), candidate.len());
+                let inner = candidate.tail(WIDGET-FUNC.len());
                 let at = find-byte(inner, 45).unwrap-or(-1);
                 if at < 0 { continue; }
                 let name = inner.substring(0, at);
-                let part = inner.substring(at + 1, inner.len());
+                let part = inner.tail(at + 1);
                 if part == "make" && !widgets.contains(name) { widgets.push(name); }
                 if name == tag {
                     known = true;
@@ -210,17 +210,17 @@ module checker {
         // at container)
         if what.starts-with("holds-") {
             let holds: list<string> = [];
-            for part in parts { if part.starts-with("holds-") { holds.push(part.substring(6, part.len())); } }
+            for part in parts { if part.starts-with("holds-") { holds.push(part.tail(6)); } }
             if holds.len() == 0 { return; }
-            let held = what.substring(6, what.len());
+            let held = what.tail(6);
             type-error(checking, "{tag} holds {holds.join(", ")}, not {held}");
             return;
         }
         let kind = if what.starts-with("on-") || what.starts-with("when-") { "event" } else { "attribute" };
         let prefix = if what.starts-with("when-") { "when-" } else if kind == "event" { "on-" } else if what.starts-with("as-") { "as-" } else if what.starts-with("value-") { "value-" } else { "set-" };
-        let name = what.substring(prefix.len(), what.len());
+        let name = what.tail(prefix.len());
         let names: list<string> = [];
-        for part in parts { if part.starts-with(prefix) { names.push(part.substring(prefix.len(), part.len())); } }
+        for part in parts { if part.starts-with(prefix) { names.push(part.tail(prefix.len())); } }
         let diagnostic = diagnostics.error(checking.span, "{tag} has no {kind} {if kind == "event" { "on." } else { "" }}{name}", "");
         let like = diagnostics.closest(name, names);
         if like != "" { diagnostics.help(diagnostic, "did you mean {if kind == "event" { "on." } else { "" }}{like}?"); }
@@ -232,14 +232,14 @@ module checker {
     widget-attribute: func(function-name: string, part: string) -> string {
         if !function-name.starts-with(WIDGET-FUNC) { return ""; }
         match function-name.find(part) {
-            some(index) => function-name.substring(index + part.len(), function-name.len()),
+            some(index) => function-name.tail(index + part.len()),
             none => "",
         }
     }
 
     // a prop as it is written: a callback's field (on-name) on.name
     prop-name: func(field: string) -> string {
-        if field.starts-with("on-") { "on.{field.substring(3, field.len())}" } else { field }
+        if field.starts-with("on-") { "on.{field.tail(3)}" } else { field }
     }
 
     // the names a name may be here: the locals in scope, the funcs, the constants and the cases
@@ -250,8 +250,8 @@ module checker {
         }
         for key in checking.symbols.funcs.keys() { out.push(base-name(key)); }
         for key in checking.symbols.consts.keys() { out.push(base-name(key)); }
-        for key in checking.case-owner.keys() { out.push(key); }
-        for key in checking.builtins.keys() { out.push(key); }
+        out.extend(checking.case-owner.keys());
+        out.extend(checking.builtins.keys());
         out
     }
 
@@ -260,7 +260,7 @@ module checker {
         let out: list<string> = [];
         let prefix = key + ".";
         for candidate in checking.symbols.funcs.keys() {
-            if starts-at(candidate, 0, prefix) { out.push(candidate.substring(prefix.len(), candidate.len())); }
+            if starts-at(candidate, 0, prefix) { out.push(candidate.tail(prefix.len())); }
         }
         out
     }
@@ -413,7 +413,7 @@ module checker {
         let _ = checking.narrows[checking.narrows.len() - 1].remove(name);
         mark.unit = checking.unit;
         mark.ty = given;
-        if checking.noting && checking.extents.len() > 0 { checking.context.locals.push({ mark: mark, until: checking.extents[checking.extents.len() - 1], }); }
+        if checking.noting && checking.extents.len() > 0 { checking.context.locals.push({ mark: mark, until: checking.extents.last(), }); }
     }
 
     // the binding a local's name is where it is read (the innermost: narrowing keeps its binding)
@@ -480,21 +480,21 @@ module checker {
     // the program: every func's body against its signature
     // every func's body checked; the places readonly and moves are checked at once the program's
     // flow is known (effects.yel, after codegen)
-    check-program: func(context: Context, decls: list<Decl>, prelude: map<string, bool>, visibility: map<string, Visibility>) -> list<EffectSite> {
+    check-program: func(context: Context, decls: list<Decl>, prelude: set<string>, visibility: map<string, Visibility>) -> list<EffectSite> {
         let file = context.input;
         let checking: Checker = {
             context: context,
             noting: !context.exits,
             extents: [],
             quiet: false,
-            symbols: context.symbols, methods: map.new(), std-modules: set.new(), builtins: map.new(),
+            symbols: context.symbols, methods: set.new(), std-modules: set.new(), builtins: map.new(),
             case-owner: map.new(), resource-scopes: map.new(), visibility: visibility, reactor: is-reactor(decls), expanding: [],
             set-names: map.new(), sites: [], in-async: false,
             async-call: false,
             starting: false,
             yield-type: none,
             bindings: { exprs: map.new(), assigns: map.new(), },
-            narrows: [], assigned: map.new(),
+            narrows: [], assigned: set.new(),
             scopes: [], marks: [], depths: [], closure-depth: 0, unit: { env: false, },
             result: Type.unit-type, file: file, in-func: "the declarations",
             type-params: [], vars: 0, last-type-args: [],
@@ -530,8 +530,8 @@ module checker {
         }
         // the types' names first, then every type written in a declaration resolved to its key;
         // a name declared again told, the first kept (as a func's: add-sig)
-        let types: map<string, bool> = map.new();
-        let values: map<string, bool> = map.new();
+        let types: set<string> = set.new();
+        let values: set<string> = set.new();
         for declaration in decls {
             let fresh = match declaration {
                 record-decl(declared-record) => once(checking, types, if declared-record.value { "record" } else { "resource" }, declared-record.name, declared-record.span),
@@ -557,8 +557,7 @@ module checker {
                 variant-decl(declared-variant) => {
                     checking.symbols.variants.set(intern(declared-variant.name), declared-variant);
                     for case in declared-variant.cases {
-                        if !checking.case-owner.has(case.name) { checking.case-owner.set(case.name, []); }
-                        checking.case-owner[case.name].push(declared-variant.name);
+                        checking.case-owner.get-or-add(case.name, { -> [] }).push(declared-variant.name);
                     }
                 }
                 flags-decl(fl) => {
@@ -581,7 +580,7 @@ module checker {
                 // a resource's method: its handle is its first param, self
                 extern-decl(extern) => {
                     if extern.params.len() > 0 && extern.params[0] == "self" {
-                        checking.methods.set(base-name(extern.name), true);
+                        checking.methods.add(base-name(extern.name));
                     }
                 }
                 _ => {}
@@ -716,11 +715,11 @@ module checker {
             function.unit = old.func.unit;
             function.bindings = old.func.bindings;
             function.is-generator = old.func.is-generator;
-            for site in old.sites { checking.sites.push(site); }
-            for used in old.uses { checking.context.uses.push(used); }
-            for local in old.locals { checking.context.locals.push(local); }
-            for member in old.members { checking.context.members.push(member); }
-            for body in old.bodies { checking.context.bodies.push(body); }
+            checking.sites.extend(old.sites);
+            checking.context.uses.extend(old.uses);
+            checking.context.locals.extend(old.locals);
+            checking.context.members.extend(old.members);
+            checking.context.bodies.extend(old.bodies);
             for diagnostic in old.errors { diagnostics.report(checking.context, diagnostic); }
             kept.set(key, { func: function, sites: old.sites, uses: old.uses, locals: old.locals, members: old.members, bodies: old.bodies, errors: old.errors, });
             return;
@@ -735,12 +734,12 @@ module checker {
         if key == "" { return; }
         kept.set(key, {
             func: function,
-            sites: checking.sites.slice(sites, checking.sites.len()),
-            uses: checking.context.uses.slice(uses, checking.context.uses.len()),
-            locals: checking.context.locals.slice(locals, checking.context.locals.len()),
-            members: checking.context.members.slice(members, checking.context.members.len()),
-            bodies: checking.context.bodies.slice(bodies, checking.context.bodies.len()),
-            errors: checking.context.errors.slice(errors, checking.context.errors.len()),
+            sites: checking.sites.tail(sites),
+            uses: checking.context.uses.tail(uses),
+            locals: checking.context.locals.tail(locals),
+            members: checking.context.members.tail(members),
+            bodies: checking.context.bodies.tail(bodies),
+            errors: checking.context.errors.tail(errors),
         });
     }
 
@@ -899,7 +898,7 @@ module checker {
             // a std module's (value.value-kind), as its funcs are reached
             if mk == "" && checking.std-modules.has(module-name) { return ["yel:std/" + name,]; }
             if mk == "" { return []; }
-            return [mk + "." + name.substring(dot + 1, name.len()),];
+            return [mk + "." + name.tail(dot + 1),];
         }
         let out: list<string> = [];
         if sc.module != "" { out.push(sc.pkg.prefix + sc.module + "." + name); }
@@ -951,7 +950,7 @@ module checker {
                 named(name) => {
                     if name == target { return true; }
                     if checking.symbols.records.has(name) && checking.symbols.records[name].value && !seen.contains(name) {
-                        if holds-inline(checking, target, checking.symbols.records[name].field-types, concat-names(seen, name)) { return true; }
+                        if holds-inline(checking, target, checking.symbols.records[name].field-types, seen.concat([name,])) { return true; }
                     }
                     []
                 }
@@ -967,13 +966,6 @@ module checker {
         false
     }
 
-    concat-names: func(left: list<Name>, name: Name) -> list<Name> {
-        let out: list<Name> = [];
-        for item in left { out.push(item); }
-        out.push(name);
-        out
-    }
-
     // ---- what a declaration lets others see
 
     // how widely a declaration may be named, by its level: 2 by whoever reaches it, 1 by its
@@ -987,8 +979,8 @@ module checker {
     check-signatures: func(checking: Checker, decls: list<Decl>) {
         for declaration in decls {
             match declaration {
-                func-decl(function) => signature-types(checking, "func", function.name, function.scope, function.span, concat-types(function.param-types, [function.result,])),
-                extern-decl(extern) => signature-types(checking, "func", extern.name, extern.scope, extern.span, concat-types(extern.param-types, [extern.result,])),
+                func-decl(function) => signature-types(checking, "func", function.name, function.scope, function.span, function.param-types.concat([function.result,])),
+                extern-decl(extern) => signature-types(checking, "func", extern.name, extern.scope, extern.span, extern.param-types.concat([extern.result,])),
                 record-decl(declared-record) => signature-types(checking, "record", declared-record.name, declared-record.scope, declared-record.span, declared-record.field-types),
                 variant-decl(declared-variant) => signature-types(checking, "variant", declared-variant.name, declared-variant.scope, declared-variant.span, declared-variant.cases.filter({ case -> case.has-payload }).map({ case -> case.payload })),
                 global-decl(global) => signature-types(checking, "global", global.name, global.scope, global.span, [global.ty,]),
@@ -996,13 +988,6 @@ module checker {
                 _ => {}
             }
         }
-    }
-
-    concat-types: func(left: list<Type>, right: list<Type>) -> list<Type> {
-        let out: list<Type> = [];
-        for item in left { out.push(item); }
-        for item in right { out.push(item); }
-        out
     }
 
     // the types a declaration names, each checked against how widely the declaration may be named
@@ -1257,8 +1242,7 @@ module checker {
     // a builtin's key, under its name
     builtin: func(checking: Checker, key: string) {
         let name = base-name(key);
-        if !checking.builtins.has(name) { checking.builtins.set(name, []); }
-        checking.builtins[name].push(key);
+        checking.builtins.get-or-add(name, { -> [] }).push(key);
     }
 
     // the one of the builtins named n whose first parameter takes the first argument's type (that
@@ -1538,13 +1522,13 @@ module checker {
     }
 
     // whether name is declared first here (seen: those of its kind's namespace so far), else told
-    once: func(checking: Checker, seen: map<string, bool>, kind: string, name: string, span: Span) -> bool {
+    once: func(checking: Checker, seen: set<string>, kind: string, name: string, span: Span) -> bool {
         if seen.has(name) {
             checking.span = span;
             type-error(checking, "{kind} {base-name(name)} is declared twice");
             return false;
         }
-        seen.set(name, true);
+        seen.add(name);
         true
     }
 
@@ -1805,7 +1789,7 @@ module checker {
         checking.narrows = [];
         checking.in-async = function.is-async;
         checking.async-call = false;
-        checking.assigned = map.new();
+        checking.assigned = set.new();
         assigned-in(function.body, checking.assigned);
         checking.closure-depth = 0;
         checking.unit = function.unit;
@@ -1897,7 +1881,7 @@ module checker {
                     }
                     let before = checking.context.errors.len();
                     check(checking, pattern-let.value, resolved, "a let's value");
-                    let seen: map<string, bool> = map.new();
+                    let seen: set<string> = set.new();
                     check-pattern(checking, pattern-let.pattern, resolved, seen, false);
                     // what the pattern covers, where its types are sound (no error in it)
                     if well-typed(checking, before) {
@@ -2291,9 +2275,9 @@ module checker {
         } else if widget-attribute(base-name(callee), "-set-") != "" {
             "attribute {widget-attribute(base-name(callee), "-set-")}"
         } else if base-name(callee).starts-with(PROP-AS) {
-            "prop {prop-name(base-name(callee).substring(PROP-AS.len(), base-name(callee).len()))}"
+            "prop {prop-name(base-name(callee).tail(PROP-AS.len()))}"
         } else if base-name(callee).starts-with(PROP-SETTER) {
-            "prop {prop-name(base-name(callee).substring(PROP-SETTER.len(), base-name(callee).len()))}"
+            "prop {prop-name(base-name(callee).tail(PROP-SETTER.len()))}"
         } else {
             "argument {index + 1} of {callee}"
         };
@@ -2356,7 +2340,7 @@ module checker {
     // so not used after (effects.yel checks it once every func is read)
     note-move: func(checking: Checker, callee: string, index: s64, arg: Expr) {
         let local = value-local(checking, arg);
-        let seen: map<string, bool> = map.new();
+        let seen: set<string> = set.new();
         if local == "" || !holds-handles(checking, arg.ty, seen) { return; }
         checking.sites.push({
             file: checking.scope.file,
@@ -2438,7 +2422,7 @@ module checker {
             if-else(branch) => {
                 let out = block-leaves(branch.then);
                 match branch.otherwise {
-                    some(else-block) => { for leaf in block-leaves(else-block) { out.push(leaf); } }
+                    some(else-block) => { out.extend(block-leaves(else-block)); }
                     none => {}
                 }
                 out
@@ -2446,7 +2430,7 @@ module checker {
             match-expr(matching) => {
                 let out: list<Expr> = [];
                 for arm in matching.arms {
-                    for leaf in value-leaves(arm.body) { out.push(leaf); }
+                    out.extend(value-leaves(arm.body));
                 }
                 out
             }
@@ -2456,7 +2440,7 @@ module checker {
 
     block-leaves: func(block: Block) -> list<Expr> {
         if block.stmts.len() == 0 { return []; }
-        match block.stmts[block.stmts.len() - 1] {
+        match block.stmts.last() {
             expr-stmt(statement) => if statement.is-value { value-leaves(statement.value) } else { [] },
             _ => [],
         }
@@ -2688,7 +2672,7 @@ module checker {
                 // a fixed-length list's at, set or len, as made by a check before this one (an
                 // expression a literal's parts are checked twice for): the same again
                 if starts-with(called.name, "~") {
-                    match fixed-call(checking, called.name.substring(1, called.name.len()), called.args) {
+                    match fixed-call(checking, called.name.tail(1), called.args) {
                         some(found) => { return found; }
                         none => {}
                     }
@@ -2775,7 +2759,7 @@ module checker {
                 }
                 // the call's arguments, its target first
                 let args: list<Expr> = [method-call.target,];
-                for argument in method-call.args { args.push(argument); }
+                args.extend(method-call.args);
                 // xs.len() of a fixed-length list
                 match fixed-call(checking, method-call.name, args) {
                     some(found) => {
@@ -3597,14 +3581,11 @@ module checker {
             name(name) => some(name),
             _ => none,
         };
-        let subject-mark = match subject {
-            some(name) => narrowable(checking, name),
-            none => none,
-        };
+        let subject-mark = subject.and-then({ name -> narrowable(checking, name) });
         for arm in matching.arms {
             checking.span = arm.span;
             push-scope(checking, arm.span);
-            let seen: map<string, bool> = map.new();
+            let seen: set<string> = set.new();
             check-pattern(checking, arm.pattern, vt, seen, false);
             let parts = split(
                 checking,
@@ -3650,7 +3631,7 @@ module checker {
 
     // a pattern against the type t of the value at its place; seen: the names its arm binds; alt:
     // under a |, where nothing binds
-    check-pattern: func(checking: Checker, pattern: Pattern, t0: Type, seen: map<string, bool>, alt: bool) {
+    check-pattern: func(checking: Checker, pattern: Pattern, t0: Type, seen: set<string>, alt: bool) {
         // at a union, the members the pattern looks inside (one kind of value)
         let resolved = pattern-member(checking, pattern, t0);
         match pattern {
@@ -3740,7 +3721,7 @@ module checker {
                     }
                 };
                 for index in 0..pr.fields.len() {
-                    let position = field-index(info.fields, pr.fields[index]);
+                    let position = info.fields.index-of(pr.fields[index]);
                     if position < 0 { type-error(checking, "a {show-type(rt)} has no field {pr.fields[index]}"); }
                     // the field's use (but in { x }, whose name is the binding's: the binding is it)
                     let shorthand = match pr.patterns[index] {
@@ -3767,7 +3748,7 @@ module checker {
                     if seen.has(pr.rest) {
                         type-error(checking, "{pr.rest} is bound twice in one pattern");
                     }
-                    seen.set(pr.rest, true);
+                    seen.add(pr.rest);
                     bind(checking, intern(pr.rest), rest-type(info, pr.fields), pr.rest-mark);
                 }
             }
@@ -3888,7 +3869,7 @@ module checker {
     }
 
     // a name in a pattern: a case of t, else (where names bind) a binding, else a constant
-    check-name-pattern: func(checking: Checker, pn: NamePattern, given: Type, seen: map<string, bool>, alt: bool) {
+    check-name-pattern: func(checking: Checker, pn: NamePattern, given: Type, seen: set<string>, alt: bool) {
         settle(checking, pn.name, given);
         if is-case-name(checking, pn.name, given) {
             pn.kind = "case";
@@ -3923,7 +3904,7 @@ module checker {
         }
         if alt { type-error(checking, "{pn.name} is bound under a |, where a pattern binds nothing"); }
         if seen.has(pn.name) { type-error(checking, "{pn.name} is bound twice in one pattern"); }
-        seen.set(pn.name, true);
+        seen.add(pn.name);
         pn.kind = "bind";
         bind(checking, intern(pn.name), given, pn.mark);
     }
@@ -3939,13 +3920,6 @@ module checker {
             var(_) => {}
             _ => type-error(checking, "{what} on a {show-type(resolve(given))}"),
         }
-    }
-
-    field-index: func(fields: list<string>, field-name: string) -> s64 {
-        for index in 0..fields.len() {
-            if fields[index] == field-name { return index; }
-        }
-        -1
     }
 
     // a type not known yet, settled by the case n matched against it (none: an option)
@@ -4130,7 +4104,7 @@ module checker {
                         let info = checking.symbols.records[rn];
                         let fields: list<SemType> = [];
                         for index in 0..info.fields.len() {
-                            let position = field-index(pr.fields, info.fields[index]);
+                            let position = pr.fields.index-of(info.fields[index]);
                             fields.push(if position < 0 {
                                 semtype.translate(symbols, info.field-types[index])
                             } else {
@@ -4142,7 +4116,7 @@ module checker {
                     anon-record(anonymous) => {
                         let fields: list<SemType> = [];
                         for index in 0..anonymous.fields.len() {
-                            let position = field-index(pr.fields, anonymous.fields[index]);
+                            let position = pr.fields.index-of(anonymous.fields[index]);
                             fields.push(if position < 0 {
                                 semtype.translate(symbols, anonymous.types[index])
                             } else {
@@ -4313,19 +4287,19 @@ module checker {
         checking.span = function.span;
         checking.scope = function.scope;
         checking.in-func = function.name;
-        let seen: map<string, bool> = map.new();
+        let seen: set<string> = set.new();
         let all: list<Type> = [];
-        for item in function.param-types { all.push(item); }
+        all.extend(function.param-types);
         all.push(function.result);
         for item in all {
             // a stream or a future, its own or inside a value: its end crosses (a task of the call
             // pumps it, so the call is an async func's)
-            let hseen: map<string, bool> = map.new();
+            let hseen: set<string> = set.new();
             if holds-handles(checking, item, hseen) { crossing-call(checking, function); }
             check-crossing(checking, item, seen);
             // (WIT has no recursive types: what lowers and lifts a value at the boundary would
             // expand one forever)
-            match crossing-cycle(checking, item, [], map.new()) {
+            match crossing-cycle(checking, item, [], set.new()) {
                 some(held) => type-error(checking, "{base-name(held)} holds itself, so it cannot cross WIT, which has no recursive types"),
                 none => {}
             }
@@ -4335,7 +4309,7 @@ module checker {
     // the first named type a crossing type holds that holds itself (path: the named types being
     // looked into; done: those found to hold none), else none. A resource crosses as a handle, so
     // what it holds does not cross
-    crossing-cycle: func(checking: Checker, t0: Type, path: list<string>, done: map<string, bool>) -> option<string> {
+    crossing-cycle: func(checking: Checker, t0: Type, path: list<string>, done: set<string>) -> option<string> {
         let resolved = resolve(t0);
         match resolved {
             named(name) => {
@@ -4353,7 +4327,7 @@ module checker {
                 let found: option<string> = none;
                 for part in parts { if found == none { found = crossing-cycle(checking, part, path, done); } }
                 path.pop();
-                done.set(key, true);
+                done.add(key);
                 found
             }
             _ => {
@@ -4368,14 +4342,14 @@ module checker {
     }
 
     // whether a type holds a stream or a future (in a record's fields, a variant's cases, …)
-    holds-handles: func(checking: Checker, t0: Type, seen: map<string, bool>) -> bool {
+    holds-handles: func(checking: Checker, t0: Type, seen: set<string>) -> bool {
         let resolved = resolve(t0);
         match resolved {
             stream-type(_) => true,
             future-type(_) => true,
             named(name) => {
                 if seen.has(name-text(name)) { return false; }
-                seen.set(name-text(name), true);
+                seen.add(name-text(name));
                 if checking.symbols.records.has(name) {
                     for field-type in checking.symbols.records[name].field-types {
                         if holds-handles(checking, field-type, seen) { return true; }
@@ -4401,7 +4375,7 @@ module checker {
         }
     }
 
-    check-crossing: func(checking: Checker, t0: Type, seen: map<string, bool>) {
+    check-crossing: func(checking: Checker, t0: Type, seen: set<string>) {
         let resolved = resolve(t0);
         match resolved {
             singleton(_) => check-set-crossing(checking, resolved, seen),
@@ -4428,7 +4402,7 @@ module checker {
             }
             named(name) => {
                 if seen.has(name-text(name)) { return; }
-                seen.set(name-text(name), true);
+                seen.add(name-text(name));
                 // a resource (a shared object) crosses as a WIT resource, a handle: the one a reactor's
                 // visible module declares, in that module's funcs (never a copy, which would lose
                 // what makes it one)
@@ -4454,7 +4428,7 @@ module checker {
         }
     }
 
-    check-set-crossing: func(checking: Checker, given: Type, seen: map<string, bool>) {
+    check-set-crossing: func(checking: Checker, given: Type, seen: set<string>) {
         let how = gen.crossing(given);
         if how == "checked" {
             check-crossing(checking, representation(given), seen);
@@ -4566,10 +4540,7 @@ module checker {
                         text: pn.name,
                     }));
                 }
-                match pn.value {
-                    some(found) => some(found.ty),
-                    none => none,
-                }
+                pn.value.map({ found -> found.ty })
             }
             alt(ps) => {
                 let ts: list<Type> = [];
@@ -4680,7 +4651,7 @@ module checker {
     // a literal of base type with key's value (a negative's - before it)
     literal-expr: func(checking: Checker, base: Type, key: string) -> Expr {
         if key.byte-at(0) == 45 {
-            let inner = literal-expr(checking, base, key.substring(1, key.len()));
+            let inner = literal-expr(checking, base, key.tail(1));
             return { kind: ExprKind.unary({ op: "-", value: inner, }), span: checking.span, ty: base, };
         }
         let kind = match base {
@@ -4749,7 +4720,7 @@ module checker {
             }
             if !later { out.push(left-item); }
         }
-        for right-item in right { out.push(right-item); }
+        out.extend(right);
         out
     }
 
@@ -4776,7 +4747,7 @@ module checker {
 
     // a scope where the names are narrowed (the same bindings, their types narrower)
     push-narrowing: func(checking: Checker, ns: list<Narrowed>) {
-        push-scope(checking, if checking.extents.len() > 0 { checking.extents[checking.extents.len() - 1] } else { nowhere() });
+        push-scope(checking, if checking.extents.len() > 0 { checking.extents.last() } else { nowhere() });
         let scope-index = checking.scopes.len() - 1;
         for narrowed in ns {
             checking.scopes[scope-index].set(narrowed.name, narrowed.ty);
@@ -4838,7 +4809,7 @@ module checker {
     // break leaves, or a call that never returns)
     leaves: func(block: Block) -> bool {
         if block.stmts.len() == 0 { return false; }
-        match block.stmts[block.stmts.len() - 1] {
+        match block.stmts.last() {
             return-stmt(_) => true,
             break-stmt => true,
             continue-stmt => true,
@@ -4862,10 +4833,10 @@ module checker {
     }
 
     // the names a block assigns (=, += and the rest), at any depth, closures' too
-    assigned-in: func(block: Block, out: map<Name, bool>) {
+    assigned-in: func(block: Block, out: set<Name>) {
         for st in walk.stmts(block, true, true) {
             match st {
-                assign(assignment) => out.set(assignment.name, true),
+                assign(assignment) => out.add(assignment.name),
                 _ => {}
             }
         }

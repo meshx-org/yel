@@ -47,7 +47,7 @@ resource Gen {
     // funcs that only make a record of their parameters (and constants): a call of one given
     // constants is a constant too (static data, codegen's static-list)
     constructors: map<string, Func>,
-    instances: map<string, bool>,
+    instances: set<string>,
     pending: list<Pending>,
     // the type arguments of the func being compiled
     subst: map<string, Type>,
@@ -57,7 +57,7 @@ resource Gen {
     symbols: Symbols,
     // the C made on demand: option, result and tuple structs, show and equality helpers (made:
     // which exist)
-    made: map<string, bool>,
+    made: set<string>,
     value-decls: list<string>,
     helper-protos: list<string>,
     helper-bodies: list<string>,
@@ -68,7 +68,7 @@ resource Gen {
     wit-externs: map<string, Extern>,
     // the core wasm funcs the component imports (the canonical ABI's), by their C names
     core-imports: map<string, CoreImport>,
-    wit-used: map<string, bool>,
+    wit-used: set<string>,
     // each WIT interface's version (ns:name/iface to 0.3.0)
     wit-versions: map<string, string>,
     // the types as written, for a component's boundary (the code holds them as C does, a literal
@@ -83,7 +83,7 @@ resource Gen {
     set-names: map<string, string>,
     set-types: map<string, Type>,
     // the generators (by key): a call makes the frame
-    generators: map<string, bool>,
+    generators: set<string>,
     // the program's display funcs (display: func(value: T) -> string, T a declared type): how an
     // interpolation shows a T
     displays: list<DisplayFunc>,
@@ -105,7 +105,7 @@ resource Gen {
     observed-writes: list<ObservedWrite>,
     // the variants held by value (value-variants: a struct of the tag and the cases' union, in
     // place), by name; every other variant with a payload is a pointer to its object
-    value-variants: map<Name, bool>,
+    value-variants: set<Name>,
 }
 
 // the resource whose field it is (a local), and the field's index
@@ -128,10 +128,10 @@ resource Lowered {
     structs: list<string>,
     funcs: list<IrFunc>,
     facts: Facts,
-    pointer-types: map<Name, bool>,
+    pointer-types: set<Name>,
     // the variants held by value, each with its payloads
     value-payloads: map<Name, list<Type>>,
-    func-holders: map<Name, bool>,
+    func-holders: set<Name>,
     roots: list<string>,
     exports: map<string, list<Func>>,
     export-order: list<string>,
@@ -194,14 +194,14 @@ module gen {
             builds: map.new(),
             context: context,
             literals: map.new(), literal-decls: [], funcs: map.new(),
-            generic: map.new(), constructors: map.new(), instances: map.new(), pending: [], subst: map.new(), file: file,
+            generic: map.new(), constructors: map.new(), instances: set.new(), pending: [], subst: map.new(), file: file,
             symbols: context.symbols,
-            made: map.new(), value-decls: [], helper-protos: [],
+            made: set.new(), value-decls: [], helper-protos: [],
             helper-bodies: [], helpers: [], protos: [], wit-externs: map.new(),
-            core-imports: map.new(), wit-used: map.new(),
+            core-imports: map.new(), wit-used: set.new(),
             lifted: [], env-decls: [], envs: 0, observed-reads: map.new(), observed-writes: [],
             extern-effects: map.new(),
-            value-variants: map.new(),
+            value-variants: set.new(),
             wit-versions: map.new(),
             wit-fields: map.new(),
             owned: map.new(),
@@ -209,7 +209,7 @@ module gen {
             wit-sigs: map.new(),
             set-names: map.new(),
             set-types: map.new(),
-            generators: map.new(),
+            generators: set.new(),
             displays: [],
             site-module: "",
             site-name: "",
@@ -246,7 +246,7 @@ module gen {
                     }
                 }
                 func-decl(function-declaration) => {
-                    if function-declaration.is-generator { generator.generators.set(function-declaration.name, true); }
+                    if function-declaration.is-generator { generator.generators.add(function-declaration.name); }
                     let wps: list<Type> = [];
                     for parameter-type in function-declaration.param-types { wps.push(without-readonly(erase-distinct(parameter-type))); }
                     generator.wit-sigs.set(function-declaration.name, {
@@ -293,7 +293,7 @@ module gen {
                         if at > 0 {
                             generator.wit-versions.set(
                                 extern-declaration.wit-module.substring(0, at),
-                                extern-declaration.wit-module.substring(at + 1, extern-declaration.wit-module.len()),
+                                extern-declaration.wit-module.tail(at + 1),
                             );
                         }
                     } else {
@@ -379,11 +379,11 @@ module gen {
     }
 
     // the WIT funcs a node calls (its operands' too), into used
-    imports-called: func(generator: Gen, node: Node, wrappers: map<string, string>, used: map<string, bool>) {
+    imports-called: func(generator: Gen, node: Node, wrappers: map<string, string>, used: set<string>) {
         match node.kind {
             call(called) => {
-                if generator.wit-used.has(called.key) { used.set(called.key, true); }
-                if wrappers.has(called.c-name) { used.set(wrappers[called.c-name], true); }
+                if generator.wit-used.has(called.key) { used.add(called.key); }
+                if wrappers.has(called.c-name) { used.add(wrappers[called.c-name]); }
             }
             _ => {}
         }
@@ -486,15 +486,15 @@ module gen {
     // through another variant held by value, an option, a result, a tuple, a record of fields, a
     // union or a fixed-length list: through a list, a map or a pointer is not in place). Decided
     // once, for every part of the generator to read (value-variant)
-    find-value-variants: func(generator: Gen) -> map<Name, bool> {
-        let held: map<Name, bool> = map.new();
+    find-value-variants: func(generator: Gen) -> set<Name> {
+        let held: set<Name> = set.new();
         for name in generator.symbols.variants.keys() {
-            if !is-enum(generator, name) { held.set(name, true); }
+            if !is-enum(generator, name) { held.add(name); }
         }
         // one holding itself in place: a pointer (which breaks the cycle for the others in it)
         for name in generator.symbols.variants.keys() {
             if !held.has(name) { continue; }
-            let seen: map<Name, bool> = map.new();
+            let seen: set<Name> = set.new();
             for variant-case in generator.symbols.variants[name].cases {
                 if held.has(name) && variant-case.has-payload && holds-in-place(generator, held, variant-case.payload, name, seen) {
                     let _ = held.remove(name);
@@ -520,7 +520,7 @@ module gen {
 
     // whether a value of type given holds the variant target in place, the variants of held taken
     // as held by value (seen: those looked into already)
-    holds-in-place: func(generator: Gen, held: map<Name, bool>, given: Type, target: Name, seen: map<Name, bool>) -> bool {
+    holds-in-place: func(generator: Gen, held: set<Name>, given: Type, target: Name, seen: set<Name>) -> bool {
         let resolved = resolve(given);
         if needs-representing(resolved) { return holds-in-place(generator, held, represented(resolved), target, seen); }
         let inside = { item: Type -> holds-in-place(generator, held, item, target, seen) };
@@ -528,7 +528,7 @@ module gen {
             named(name) => {
                 if name == target { return true; }
                 if !held.has(name) || seen.has(name) { return false; }
-                seen.set(name, true);
+                seen.add(name);
                 for variant-case in generator.symbols.variants[name].cases {
                     if variant-case.has-payload && inside(variant-case.payload) { return true; }
                 }
@@ -548,7 +548,7 @@ module gen {
 
     // a value's size and alignment in bytes, as C lays it out on a 64-bit target (no target lays
     // it out larger), the variants of held in place
-    in-place-layout: func(generator: Gen, held: map<Name, bool>, given: Type) -> list<s64> {
+    in-place-layout: func(generator: Gen, held: set<Name>, given: Type) -> list<s64> {
         let resolved = resolve(given);
         if needs-representing(resolved) { return in-place-layout(generator, held, represented(resolved)); }
         let pointer = [8, 8,];
@@ -620,10 +620,7 @@ module gen {
     }
 
     case-index: func(definition: VariantDecl, case-name: string) -> s64 {
-        for index in 0..definition.cases.len() {
-            if definition.cases[index].name == case-name { return index; }
-        }
-        -1
+        definition.cases.find-index({ variant-case -> variant-case.name == case-name })
     }
 
     // a type's name in C identifiers (show and equality helpers, value structs): a prefix code, so
@@ -651,7 +648,7 @@ module gen {
     // whether the helper name is made already (if not, it is about to be)
     made-before: func(generator: Gen, name: string) -> bool {
         if generator.made.has(name) { return true; }
-        generator.made.set(name, true);
+        generator.made.add(name);
         false
     }
 
@@ -722,7 +719,7 @@ module gen {
         if name == "usize" { return "uintptr_t"; }
         if name == "f32" { return "float"; }
         if name == "f64" { return "double"; }
-        let bits = name.substring(1, name.len());
+        let bits = name.tail(1);
         if is-signed(name) { "int{bits}_t" } else { "uint{bits}_t" }
     }
 
@@ -945,7 +942,7 @@ module gen {
 
     // a std func that C the compiler writes calls (kept, though no yel calls it): its C name
     std-func: func(generator: Gen, key: string) -> string {
-        generator.made.set("root " + key, true);
+        generator.made.add("root " + key);
         generator.funcs[key].c-name
     }
 
@@ -1787,7 +1784,7 @@ module gen {
     parts-paths: func(generator: Gen, parts: list<Type>, member: string) -> list<string> {
         let out: list<string> = [];
         for index in 0..parts.len() {
-            for path in ptr-paths(generator, parts[index], "{member}{index}") { out.push(path); }
+            out.extend(ptr-paths(generator, parts[index], "{member}{index}"));
         }
         out
     }
@@ -1806,7 +1803,7 @@ module gen {
             fixed-list(fixed) => {
                 let out: list<string> = [];
                 for index in 0..fixed.len {
-                    for path in ptr-paths(generator, fixed.item, "{base}.items[{index}]") { out.push(path); }
+                    out.extend(ptr-paths(generator, fixed.item, "{base}.items[{index}]"));
                 }
                 out
             }
@@ -1817,7 +1814,7 @@ module gen {
             option-type(optional) => ptr-paths(generator, optional, "{base}.value"),
             result-type(outcome) => {
                 let out = ptr-paths(generator, outcome.ok, "{base}.ok");
-                for path in ptr-paths(generator, outcome.err, "{base}.err") { out.push(path); }
+                out.extend(ptr-paths(generator, outcome.err, "{base}.err"));
                 out
             }
             tuple-type(xs) => parts-paths(generator, xs, "{base}.f"),
@@ -1897,7 +1894,7 @@ module gen {
             }
         }
         if held == 0 { return "NULL"; }
-        generator.made.set(helper-name, true);
+        generator.made.add(helper-name);
         let helper = helper-func(generator, helper-name, Type.unit-type, true);
         let obj = helper-local(helper, Type.address-type, "obj", true);
         let traced = helper-local(helper, object, "o", false);
@@ -2154,7 +2151,7 @@ module gen {
             let host = host-key(generator, declaration);
             if host == "" { continue; }
             let host-name = generator.funcs[host].c-name;
-            if declaration.is-async { out.set("s_" + mangle(declaration.name), "s" + host-name.substring(1, host-name.len())); }
+            if declaration.is-async { out.set("s_" + mangle(declaration.name), "s" + host-name.tail(1)); }
             else { out.set("w_" + mangle(declaration.name), host-name); }
         }
         out
@@ -2168,7 +2165,7 @@ module gen {
         let at = c-name.len() - 1;
         for step in 0..c-name.len() {
             if at > 2 && c-name.substring(at - 3, at) == "__c" && all-digits(
-                c-name.substring(at, c-name.len())
+                c-name.tail(at)
             ) {
                 return func-build(generator, c-name.substring(0, at - 3));
             }
@@ -2189,7 +2186,7 @@ module gen {
     // a func's C name as a root names it: an async func's step (u_<name>) for its start (s_<name>)
     step-name: func(c-name: string) -> string {
         if c-name.starts-with("s_") {
-            "u" + c-name.substring(1, c-name.len())
+            "u" + c-name.tail(1)
         } else {
             c-name
         }
@@ -2229,8 +2226,8 @@ module gen {
     // objects while it holds others), as the program's funcs' (opt.rooted)
     root-helpers: func(generator: Gen, funcs: list<IrFunc>) {
         let all: list<IrFunc> = [];
-        for function in funcs { all.push(function); }
-        for helper in generator.helpers { all.push(helper); }
+        all.extend(funcs);
+        all.extend(generator.helpers);
         let allocating = opt.allocating-funcs(all);
         for helper in generator.helpers { helper.rooted = opt.rooted(helper, allocating); }
     }
@@ -2255,7 +2252,7 @@ module gen {
         }
         let c-name = "u_{mangle(generic-name)}__{ids.join("")}";
         if !generator.instances.has(c-name) {
-            generator.instances.set(c-name, true);
+            generator.instances.add(c-name);
             generator.pending.push({ decl: declaration, c-name: c-name, subst: subst, });
         }
         c-name
@@ -2308,7 +2305,7 @@ module gen {
             if pending.decl.scope.build != "" { generating.builds.set(pending.c-name, pending.decl.scope.build); }
         }
         // the closures' bodies, lifted funcs of their own
-        for function in generating.lifted { funcs.push(function); }
+        funcs.extend(generating.lifted);
         // the component's exports: its visible modules' visible funcs (is-export; @(private) keeps
         // one in, never written into WIT)
         let exports: map<string, list<Func>> = map.new();
@@ -2375,14 +2372,14 @@ module gen {
         }
         // records a func returns inlined where that lets them stay on the caller's stack, funcs no
         // longer called dropped, and every record that never escapes its func on its stack
-        let pointer-types: map<Name, bool> = map.new();
-        for record-name in generating.symbols.records.keys() { pointer-types.set(record-name, true); }
+        let pointer-types: set<Name> = set.new();
+        for record-name in generating.symbols.records.keys() { pointer-types.add(record-name); }
         for variant-name in generating.symbols.variants.keys() {
-            if !is-enum(generating, variant-name) && !value-variant(generating, variant-name) { pointer-types.set(variant-name, true); }
+            if !is-enum(generating, variant-name) && !value-variant(generating, variant-name) { pointer-types.add(variant-name); }
         }
         // the variants held by value, each with its payloads (what it holds is what they hold)
         let value-payloads: map<Name, list<Type>> = map.new();
-        for variant-name in generating.value-variants.keys() {
+        for variant-name in generating.value-variants.values() {
             let payloads: list<Type> = [];
             for variant-case in generating.symbols.variants[variant-name].cases {
                 if variant-case.has-payload { payloads.push(variant-case.payload); }
@@ -2391,14 +2388,14 @@ module gen {
         }
         // the named types that may hold a func value: a fixed point over records' fields and
         // variants' payloads
-        let func-holders: map<Name, bool> = map.new();
+        let func-holders: set<Name> = set.new();
         for round in 0..1000 {
             let changed = false;
             for record-name in generating.symbols.records.keys() {
                 if !func-holders.has(record-name) {
                     for field-type in generating.symbols.records[record-name].field-types {
                         if !func-holders.has(record-name) && opt.holds-funcs(func-holders, field-type) {
-                            func-holders.set(record-name, true);
+                            func-holders.add(record-name);
                             changed = true;
                         }
                     }
@@ -2408,7 +2405,7 @@ module gen {
                 if !func-holders.has(variant-name) {
                     for variant-case in generating.symbols.variants[variant-name].cases {
                         if !func-holders.has(variant-name) && opt.holds-funcs(func-holders, variant-case.payload) {
-                            func-holders.set(variant-name, true);
+                            func-holders.add(variant-name);
                             changed = true;
                         }
                     }
@@ -2427,15 +2424,15 @@ module gen {
         }
         for module-name in export-order { for function in exports[module-name] { roots.push("u_" + mangle(function.name)); } }
         // a used WIT import's native host func (std's, which only its wrapper calls): kept
-        for import-name in generating.wit-used.keys() {
+        for import-name in generating.wit-used.values() {
             let host = host-key(generating, generating.wit-externs[import-name]);
             if host != "" { std-func(generating, host); }
         }
         // std's funcs that the C the compiler writes calls (std-func): the C backend's
         if backend == "c" {
-            for key in generating.made.keys() {
+            for key in generating.made.values() {
                 if starts-with(key, "root ") {
-                    roots.push(generating.funcs[key.substring(5, key.len())].c-name);
+                    roots.push(generating.funcs[key.tail(5)].c-name);
                 }
             }
         }
@@ -2502,7 +2499,7 @@ module gen {
             // (std's walker kept for the bitcode's module, which adds it where a kept func shows a
             // value by it)
             let kept-roots: list<string> = [];
-            for root in roots { kept-roots.push(root); }
+            kept-roots.extend(roots);
             if backend == "bitcode" && generator.made.has("root " + render-key()) {
                 kept-roots.push(generator.funcs[render-key()].c-name);
                 kept-roots.push(generator.funcs["yel:std/buffer.push"].c-name);
@@ -2523,8 +2520,8 @@ module gen {
             // the imports what is kept calls (not those of funcs left out: std's sleep's clock) (an
             // import's call: by its key, an async one's start; by its wrapper's C name, a sync one)
             let wrappers: map<string, string> = map.new();
-            for import-name in generator.wit-used.keys() { wrappers.set(generator.funcs[import-name].c-name, import-name); }
-            let used: map<string, bool> = map.new();
+            for import-name in generator.wit-used.values() { wrappers.set(generator.funcs[import-name].c-name, import-name); }
+            let used: set<string> = set.new();
             for function in funcs {
                 for statement in flatten(function.body) { imports-called(generator, statement, wrappers, used); }
             }
@@ -2535,12 +2532,12 @@ module gen {
         for function in funcs { function.rooted = opt.rooted(function, allocating); }
         // the component's imports the program calls (a sync one's wrapper: IR, both backends'), its
         // exports (a sync one's wrapper and post-return), and its world
-        let imported: map<string, bool> = map.new();
-        for import-name in generator.wit-used.keys() {
+        let imported: set<string> = set.new();
+        for import-name in generator.wit-used.values() {
             let declaration = generator.wit-externs[import-name];
             if declaration.is-async { async-import-wrapper-ir(generator, declaration); } else { import-wrapper-ir(generator, declaration); }
             if !imported.has(declaration.wit-module) {
-                imported.set(declaration.wit-module, true);
+                imported.add(declaration.wit-module);
                 world.items.push("  import {declaration.wit-module};");
             }
         }
@@ -2586,7 +2583,7 @@ module gen {
                 kept = opt.reachable(funcs, roots);
             }
             root-helpers(generator, kept);
-            for helper in generator.helpers { kept.push(helper); }
+            kept.extend(generator.helpers);
             return llvm.module(generator, kept, triple, externs, imports);
         }
         let bodies: list<string> = [];
@@ -2646,19 +2643,19 @@ module gen {
         for record-declaration in generator.env-decls { envs.push(Decl.record-decl(record-declaration)); }
         type-decls(generator, envs, forward, structs);
         let out = ["// compiled by yelc from {file}", "#include \"yel.h\"", "",];
-        for line in forward { out.push(line); }
+        out.extend(forward);
         out.push("");
-        for line in generator.value-decls { out.push(line); }
+        out.extend(generator.value-decls);
         out.push("");
-        for line in structs { out.push(line); }
+        out.extend(structs);
         out.push("");
-        for line in generator.literal-decls { out.push(line); }
+        out.extend(generator.literal-decls);
         out.push("");
-        for line in generator.helper-protos { out.push(line); }
-        for line in generator.protos { out.push(line); }
+        out.extend(generator.helper-protos);
+        out.extend(generator.protos);
         out.push("");
-        for line in generator.helper-bodies { out.push(line); }
-        for line in bodies { out.push(line); }
+        out.extend(generator.helper-bodies);
+        out.extend(bodies);
         if main-arity >= 0 {
             // (main's body y_program, which y_main runs where deep recursion has room)
             out.push(c"static int y_program(int argc, char **argv) {");

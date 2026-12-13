@@ -447,7 +447,7 @@ module fmt {
         // how the author broke a [] or {} over lines is kept; a () is laid out afresh (but around a
         // comment)
         let written = line-of(formatting, first(items[0])) > end-line(formatting, grouped.open)
-            || line-of(formatting, grouped.close) > end-line(formatting, last(items[items.len() - 1]));
+            || line-of(formatting, grouped.close) > end-line(formatting, last(items.last()));
         for index in 1..items.len() {
             if line-of(formatting, first(items[index])) > end-line(formatting, last(items[index - 1])) { written = true; }
         }
@@ -464,7 +464,7 @@ module fmt {
         // a list broken gets a comma after its last item (but after a block, as match arms write
         // it)
         let tail = Doc.text("");
-        let end = items[items.len() - 1];
+        let end = items.last();
         if is-list && !is-comma(formatting, end) && !is-comment(formatting, end) && !ends-block(formatting, end) {
             tail = Doc.ifbreak(",");
         }
@@ -575,14 +575,14 @@ module fmt {
         }
         // (on one line however long: a break between params would read as a list)
         head = [flattened(Doc.concat(head)),];
-        let body = items.slice(arrow + 1, items.len());
+        let body = items.tail(arrow + 1);
         if body.len() == 0 {
             head.push(Doc.text(" " + raw(formatting, grouped.close)));
             return { doc: Doc.concat(head), forced: head-forced, };
         }
         // the body broken as its author broke it over lines, else laid out afresh
         let written = line-of(formatting, first(body[0])) > end-line(formatting, last(items[arrow]))
-            || line-of(formatting, grouped.close) > end-line(formatting, last(body[body.len() - 1]));
+            || line-of(formatting, grouped.close) > end-line(formatting, last(body.last()));
         for index in 1..body.len() {
             if line-of(formatting, first(body[index])) > end-line(formatting, last(body[index - 1])) { written = true; }
         }
@@ -855,7 +855,7 @@ module fmt {
         // the file ends in one line break
         let count = output.lines.len();
         for index in 0..count {
-            if count - index - 1 > 0 && output.lines[output.lines.len() - 1] == "" { output.lines.pop(); }
+            if count - index - 1 > 0 && output.lines.last() == "" { output.lines.pop(); }
         }
         reflow(output.lines).join(from-byte(10)) + from-byte(10)
     }
@@ -913,7 +913,7 @@ module fmt {
         let lead = spaces(indent) + "//";
         let words: list<string> = [];
         for index in from..to {
-            let body = lines[index].substring(indent + 2, lines[index].len());
+            let body = lines[index].tail(indent + 2);
             let plain = body.len() > 1 && body.byte-at(0) == 32 && body.byte-at(1) != 32
                 && !is-label(body);
             if plain {
@@ -979,7 +979,7 @@ module fmt {
         output.cur.push(written);
         let nl = last-newline-at(written);
         if nl >= 0 {
-            output.col = display-width(written.substring(nl + 1, written.len()));
+            output.col = display-width(written.tail(nl + 1));
         } else {
             output.col += display-width(written);
         }

@@ -30,6 +30,7 @@ package yel:yelc@0.0.2;
 
 from "std:cli" include environment;
 from "std:process" include process;
+from "std:fs" include paths;
 
 // yelc's version: version.txt beside this ("dev"), or the one build.yel embeds in its place
 // (-Dversion, or YEL_VERSION: a release's, "pre-alpha 3 (1a2b3c4 2026-10-06)")
@@ -60,15 +61,15 @@ main: async func(argv: list<string>) -> s64 {
         return 0;
     }
     // (compile and fmt: the bare forms, yelc <input> <output.c> and yelc --fmt <path>, named)
-    if argv[0] == "compile" { return wait main(argv.slice(1, argv.len())); }
+    if argv[0] == "compile" { return wait main(argv.tail(1)); }
     if argv[0] == "fmt" {
         let formatting = ["--fmt",];
-        for one in argv.slice(1, argv.len()) { formatting.push(one); }
+        formatting.extend(argv.tail(1));
         return wait main(formatting);
     }
-    if argv.len() > 0 && argv[0] == "build" { return wait build-project(argv.slice(1, argv.len())); }
-    if argv.len() > 0 && argv[0] == "run" { return wait run-program(argv.slice(1, argv.len())); }
-    if argv.len() > 0 && argv[0] == "lint" { return wait lint.project(argv.slice(1, argv.len())); }
+    if argv.len() > 0 && argv[0] == "build" { return wait build-project(argv.tail(1)); }
+    if argv.len() > 0 && argv[0] == "run" { return wait run-program(argv.tail(1)); }
+    if argv.len() > 0 && argv[0] == "lint" { return wait lint.project(argv.tail(1)); }
     // yelc <input> <output.c> [prelude.yel] [-I <dir>]...: the input is a package's directory, or
     // one file
     let positional: list<string> = [];
@@ -129,7 +130,7 @@ main: async func(argv: list<string>) -> s64 {
                 index += 2;
             } else if argv[index] == "--embed" && index + 1 < argv.len() {
                 match argv[index + 1].find("=") {
-                    some(at) => embed-names.set(argv[index + 1].substring(0, at), argv[index + 1].substring(at + 1, argv[index + 1].len())),
+                    some(at) => embed-names.set(argv[index + 1].substring(0, at), argv[index + 1].tail(at + 1)),
                     none => {
                         eprint("yelc: --embed takes name=path\n");
                         return 2;
@@ -340,22 +341,20 @@ module analysis {
     // what it includes, each declaration keyed. WIT packages are found beside the prelude
     // (runtime/wit), then in each search directory (-I)
     load: async func(context: Context, prelude: string, search: list<string>) -> Program {
-        let wit-dirs: list<string> = [packages.dir-name(prelude) + "/wit",];
-        for directory in search {
-            wit-dirs.push(directory);
-        }
+        let wit-dirs: list<string> = [paths.dir-name(prelude) + "/wit",];
+        wit-dirs.extend(search);
         let prog: Program = {
             context: context,
             decls: [],
             packages: map.new(),
             search: search,
-            library: packages.dir-name(prelude) + "/std",
-            prelude: map.new(),
+            library: paths.dir-name(prelude) + "/std",
+            prelude: set.new(),
             wit-dirs: wit-dirs,
             wit: map.new(),
             wit-read: false,
             wit-types: map.new(),
-            wit-done: map.new(),
+            wit-done: set.new(),
             root: blank-scope(context.input).pkg,
             visibility: map.new(),
         };
@@ -366,7 +365,7 @@ module analysis {
         );
 
         for declaration in prog.decls {
-            prog.prelude.set(decl-name(declaration), true);
+            prog.prelude.add(decl-name(declaration));
         }
 
         // the standard library's core (runtime/std/core, beside the prelude, its files in the
@@ -722,13 +721,13 @@ module analysis {
                 }
                 for key in checked.symbols.funcs.keys() {
                     if !key.starts-with(site.type-key + ".") { continue; }
-                    let rest = key.substring(site.type-key.len() + 1, key.len());
+                    let rest = key.tail(site.type-key.len() + 1);
                     if !rest.contains(".") && may-name(checked, body, key) { offer(rest, 3, key, ""); }
                 }
             } else if site.module != "" {
                 for key in checked.by-key.keys() {
                     if !key.starts-with(site.module + ".") { continue; }
-                    let rest = key.substring(site.module.len() + 1, key.len());
+                    let rest = key.tail(site.module.len() + 1);
                     if rest.contains(".") || rest.contains("#") || !may-name(checked, body, key) { continue; }
                     offer(rest, checked.kinds.get(key).unwrap-or(3), key, "");
                 }
@@ -751,9 +750,9 @@ module analysis {
                 // its module's, then its package's top level's
                 for key in checked.by-key.keys() {
                     let own = if scope.module != "" && key.starts-with(scope.prefix + scope.module + ".") {
-                        key.substring(scope.prefix.len() + scope.module.len() + 1, key.len())
+                        key.tail(scope.prefix.len() + scope.module.len() + 1)
                     } else if key.starts-with(scope.prefix) && checked.kinds.has(key) {
-                        key.substring(scope.prefix.len(), key.len())
+                        key.tail(scope.prefix.len())
                     } else { "" };
                     if own.contains(".") || own.contains("#") || own.contains("/") || own.contains(":") { continue; }
                     if checked.kinds.get(key) == some(9) || checked.builtins.contains(key) || !may-name(checked, body, key) { continue; }
@@ -772,7 +771,7 @@ module analysis {
         // std's types, named anywhere (yel:std/T)
         for key in checked.by-key.keys() {
             if !key.starts-with("yel:std/") { continue; }
-            let rest = key.substring(8, key.len());
+            let rest = key.tail(8);
             let kind = checked.kinds.get(key).unwrap-or(0);
             if rest.contains(".") || rest.contains("#") || kind == 3 || kind == 9 || kind == 0 { continue; }
             if may-name(checked, body, key) { offer(rest, kind, key, ""); }
@@ -835,9 +834,9 @@ module analysis {
             some(scope) => {
                 for key in checked.symbols.funcs.keys() {
                     let own = if scope.module != "" && key.starts-with(scope.prefix + scope.module + ".") {
-                        key.substring(scope.prefix.len() + scope.module.len() + 1, key.len())
+                        key.tail(scope.prefix.len() + scope.module.len() + 1)
                     } else if key.starts-with(scope.prefix) {
-                        key.substring(scope.prefix.len(), key.len())
+                        key.tail(scope.prefix.len())
                     } else { "" };
                     if own == "" || own.contains(".") || own.contains("/") || own.contains(":") { continue; }
                     // (a builtin is offered after: the prelude's are keyed as a program's own are)
@@ -906,7 +905,7 @@ module analysis {
                             before.push(leaf);
                         }
                         node(inner) => {
-                            let gap = if before.len() > 0 { before[before.len() - 1] } else { { kind: TokenKind.space, text: "", } };
+                            let gap = if before.len() > 0 { before.last() } else { { kind: TokenKind.space, text: "", } };
                             let commented = before.any({ leaf -> leaf.kind == TokenKind.comment });
                             if commented || !declares(inner.kind) || !starts-with-attribute(inner) || gap.kind != TokenKind.space || newlines-in(gap.text) != 1 { break; }
                             before = [];
@@ -931,8 +930,8 @@ module analysis {
             // (alone on its line: what is before it starts a line)
             let alone = index + 2 >= before.len() || before[index + 2].kind == TokenKind.space && before[index + 2].text.contains("\n");
             if !alone { break; }
-            let written = comment.text.substring(2, comment.text.len());
-            lines.push(if written.starts-with(" ") { written.substring(1, written.len()) } else { written });
+            let written = comment.text.tail(2);
+            lines.push(written.strip-prefix(" ").unwrap-or(written));
             index += 2;
         }
         lines.reverse().join(from-byte(10))
@@ -1051,8 +1050,8 @@ module analysis {
             if tree.kind(node) != NodeKind.arg-list { continue; }
             let own = tree.own-tokens(node);
             if own.len() == 0 || own[0].offset >= at { continue; }
-            let closed = own[own.len() - 1].green.text == ")" && own.len() > 1;
-            if closed && own[own.len() - 1].offset < at { continue; }
+            let closed = own.last().green.text == ")" && own.len() > 1;
+            if closed && own.last().offset < at { continue; }
             let call = match node.parent {
                 some(parent) => parent,
                 none => { return none; }
@@ -1092,7 +1091,7 @@ module analysis {
             let at = mark.name.find-from("-", 9);
             match (at, ty) {
                 (some(dash), func-type(function)) => {
-                    if function.params.len() == 0 { return "{mark.name.substring(dash + 1, mark.name.len())}: {written-type(function.result)}"; }
+                    if function.params.len() == 0 { return "{mark.name.tail(dash + 1)}: {written-type(function.result)}"; }
                 }
                 _ => {}
             }
@@ -1158,11 +1157,10 @@ module analysis {
             }
         }
         if best >= 0 { return best; }
-        for index in 0..checked.targets.len() {
-            let place = checked.targets[index].place;
-            if place.path == path && place.line == line && col >= place.col && col < place.end-col { return index; }
-        }
-        -1
+        checked.targets.find-index({ target ->
+            let place = target.place;
+            place.path == path && place.line == line && col >= place.col && col < place.end-col
+        })
     }
 
     // where the name at line and col of path may be renamed (its place there), or why not: a
@@ -1225,7 +1223,7 @@ module analysis {
         resolving.cache = checked.context.cache;
         let after = wait check(resolving, checked.prelude, checked.search);
         if after.problems.len() > checked.problems.len() {
-            let first = after.problems[after.problems.len() - 1];
+            let first = after.problems.last();
             for problem in after.problems {
                 if !checked.problems.any({ known -> known.message == problem.message }) {
                     return err("renaming it to {name}: {problem.message}");
@@ -1255,7 +1253,7 @@ module analysis {
     // a name as it is written: itself, or %name where it is a keyword's word; none where it is no
     // one name
     @(private) name-written: func(name: string) -> option<string> {
-        let bare = if name.starts-with("%") { name.substring(1, name.len()) } else { name };
+        let bare = name.strip-prefix("%").unwrap-or(name);
         if bare.len() == 0 || !is-alpha(bare.byte-at(0)) { return none; }
         for index in 0..bare.len() {
             let byte = bare.byte-at(index);
@@ -1281,7 +1279,7 @@ module analysis {
         for edit in mine {
             let start = tree.offset(out, edit.place.line, edit.place.col);
             let end = tree.offset(out, edit.place.end-line, edit.place.end-col);
-            out = out.substring(0, start) + edit.text + out.substring(end, out.len());
+            out = out.substring(0, start) + edit.text + out.tail(end);
         }
         out
     }
@@ -1306,8 +1304,8 @@ module analysis {
     declared-node: func(context: Context, place: Place, lines: map<string, list<s64>>) -> option<SyntaxNode> {
         let source = diagnostics.source-at(context.sources, place.path);
         if source < 0 || !context.trees.has(source) { return none; }
-        if !lines.has(place.path) { lines.set(place.path, tree.line-starts(context.sources[source].text)); }
-        declared-in(context.trees[source], context.sources[source].text, lines[place.path], place)
+        let starts = lines.get-or-add(place.path, { -> tree.line-starts(context.sources[source].text) });
+        declared-in(context.trees[source], context.sources[source].text, starts, place)
     }
 
     // (in a file's tree, its text and where its lines start)
@@ -1317,10 +1315,7 @@ module analysis {
             some(found) => found,
             none => { return none; }
         };
-        for node in tree.self-and-ancestors(named.parent) {
-            if declares(tree.kind(node)) { return some(node); }
-        }
-        none
+        tree.self-and-ancestors(named.parent).find({ node -> declares(tree.kind(node)) })
     }
 
     // a declaration as hover and signature help show it: its own text, as written, on one line
@@ -1351,7 +1346,7 @@ module analysis {
             if piece.param-start { params.push((out.len(), out.len())); }
             out.push(word);
             if piece.param-end && params.len() > 0 {
-                let (start, _) = params[params.len() - 1];
+                let (start, _) = params.last();
                 params[params.len() - 1] = (start, out.len());
             }
             index += 1;
@@ -1398,7 +1393,7 @@ module analysis {
                         if in-params && kind == NodeKind.param { first.param-start = true; }
                         out[from] = first;
                         if in-params && kind == NodeKind.param {
-                            let last = out[out.len() - 1];
+                            let last = out.last();
                             last.param-end = true;
                             out[out.len() - 1] = last;
                         }
@@ -1458,13 +1453,13 @@ module analysis {
         // an option's or a result's case: as option<T> and result<T, E> are written
         if found.key.starts-with("builtin:option#") || found.key.starts-with("builtin:result#") {
             let hash = found.key.find-last("#").unwrap-or(0);
-            let case = found.key.substring(hash + 1, found.key.len());
+            let case = found.key.tail(hash + 1);
             let owner = found.key.substring(8, hash);
             let signature = if case == "some" || case == "ok" { "{case}(T)" } else if case == "err" { "err(E)" } else { case };
             return some({ name: case, container: if owner == "option" { "option<T>" } else { "result<T, E>" }, place: nowhere-place, signature: signature, docs: "", });
         }
         if found.key.starts-with("builtin:") {
-            let name = found.key.substring(8, found.key.len());
+            let name = found.key.tail(8);
             let module = if name == "string" { "text" } else if name == "stream" || name == "writer" { "streams" } else { name };
             let place = match by-key.get("yel:std/" + module) {
                 some(index) => targets[index].place,
@@ -1474,7 +1469,7 @@ module analysis {
         }
         if found.key.starts-with("~") {
             let hash = found.key.find-last("#").unwrap-or(0);
-            let field = found.key.substring(hash + 1, found.key.len());
+            let field = found.key.tail(hash + 1);
             let owner = found.key.substring(1, hash);
             return some({ name: field, container: owner, place: nowhere-place, signature: "{field}: {written-type(settled-type(found.ty))}", docs: "", });
         }
@@ -1616,10 +1611,7 @@ format-path: async func(path: string) {
     if wait diagnostics.is-dir(path) {
         for entry in wait diagnostics.entries(path) {
             let full = path + "/" + entry;
-            if wait diagnostics.is-dir(full) || entry.len() > 4 && entry.substring(
-                entry.len() - 4,
-                entry.len(),
-            ) == ".yel" {
+            if wait diagnostics.is-dir(full) || entry.len() > 4 && entry.tail(entry.len() - 4) == ".yel" {
                 wait format-path(full);
             }
         }
@@ -1816,7 +1808,7 @@ build-project: async func(arguments: list<string>) -> s64 {
         if !made { return 1; }
     }
     let given = ["--yelc", yelc, "--home", home, "--project", ".",];
-    for argument in arguments { given.push(argument); }
+    given.extend(arguments);
     match process.run(absolute(runner), given, project) {
         ok(ended) => {
             match ended {
@@ -1855,7 +1847,7 @@ run-program: async func(argv: list<string>) -> s64 {
     context.mode = "resolve";
     context.exits = true;
     let compiled = wait analysis.compile(context, prelude, search, false);
-    wait interp.run(compiled.prog.decls, input, argv.slice(at, argv.len()))
+    wait interp.run(compiled.prog.decls, input, argv.tail(at))
 }
 
 // a path from the working directory, absolute (one with no / at all, found on PATH, as it is)
@@ -1938,7 +1930,7 @@ write-world: async func(prog: Program, dir: string, world: World) {
         let place = "/deps/" + id.replace(":", "-") + "/";
         wait diagnostics.make-dirs(dir + place);
         for file in files {
-            let base = file.substring(packages.dir-name(file).len() + 1, file.len(),);
+            let base = file.tail(paths.dir-name(file).len() + 1);
             wait diagnostics.write-output(
                 dir + place + base,
                 prog.context.sources[wait diagnostics.read-source(prog.context, file)].text,
@@ -1948,11 +1940,11 @@ write-world: async func(prog: Program, dir: string, world: World) {
     let root = prog.root;
     let id = if root.id == "" { "yel:app" } else { root.id };
     let version = if root.version == "" { "" } else { "@" + root.version };
-    let name = id.substring(find-byte(id, 58).unwrap-or(-1) + 1, id.len());
+    let name = id.tail(find-byte(id, 58).unwrap-or(-1) + 1);
     let lines = ["package {id}{version};", "",];
-    for line in world.interfaces { lines.push(line); }
+    lines.extend(world.interfaces);
     lines.push("world {name} \{");
-    for line in world.items { lines.push(line); }
+    lines.extend(world.items);
     lines.push("\}");
     lines.push("");
     wait diagnostics.write-output(dir + "/world.wit", lines.join(from-byte(10)));

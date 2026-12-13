@@ -38,7 +38,7 @@ module lexer {
         if toks.len() == 0 || offset == 0 { return true; }
         let before = src.byte-at(offset - 1);
         if before == 32 || before == 9 || before == 10 || before == 13 { return true; }
-        let last = toks[toks.len() - 1];
+        let last = toks.last();
         match last.kind {
             id => false,
             int => false,
@@ -55,7 +55,7 @@ module lexer {
     // string, a closing bracket), but a keyword (return /a/, match /a/.test(…))
     regex-starts: func(toks: list<Token>) -> bool {
         if toks.len() == 0 { return true; }
-        let last = toks[toks.len() - 1];
+        let last = toks.last();
         match last.kind {
             id => !last.escaped && (last.text == "return" || last.text == "in" || last.text == "if" || last.text == "else"
                 || last.text == "match" || last.text == "wait" || last.text == "start" || last.text == "yield" || last.text == "is"
@@ -215,9 +215,8 @@ module lexer {
                 position = end;
             } else if is-digit(byte) {
                 // after a `.` a number takes no fraction: t.0.1 is two tuple fields
-                let after-dot = toks.len() > 0 && toks[toks.len() - 1].text == "." && toks[
-                    toks.len() - 1
-                ].kind == TokenKind.op;
+                let after-dot = toks.len() > 0 && toks.last().text == "."
+                    && toks.last().kind == TokenKind.op;
                 let num = number-end(src, position, !after-dot);
                 let kind = if num.is-float { TokenKind.float } else { TokenKind.int };
                 toks.push(token(kind, src.substring(position, num.end), {
@@ -315,9 +314,9 @@ module lexer {
                 }
             }
             // the token just made: its bytes (a string's pieces have theirs)
-            if toks.len() > count && toks[toks.len() - 1].end == 0 {
+            if toks.len() > count && toks.last().end == 0 {
                 // (a token is a value: the list's copy changed, then put back)
-                let made = toks[toks.len() - 1];
+                let made = toks.last();
                 made.start = at;
                 made.end = position;
                 toks[toks.len() - 1] = made;
@@ -346,7 +345,7 @@ module lexer {
         template: bool,
     ) {
         let length = src.len();
-        let end = if close < length { close } else { length };
+        let end = number.min(close, length);
         let opening = piece(src, source, TokenKind.string-start, open, open + width, open, line, col);
         opening.template = template;
         toks.push(opening);
@@ -546,7 +545,7 @@ module lexer {
                         "this line of a multiline string is indented less than its closing \"\"\" ({indent} spaces)",
                     ); }
                 }
-                text = text.substring(indent, text.len());
+                text = text.tail(indent);
             }
             lines.push(text);
             if line-stop >= stop {

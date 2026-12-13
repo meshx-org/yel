@@ -13,30 +13,24 @@ resource Program {
     packages: map<string, Package>,
     search: list<string>,
     library: string,
-    prelude: map<string, bool>,
+    prelude: set<string>,
     wit-dirs: list<string>,
     wit: map<string, WitPackage>,
     wit-read: bool,
     wit-types: map<string, Type>,
-    wit-done: map<string, bool>,
+    wit-done: set<string>,
     root: Package,
     // what not everyone may name (@(private), @(private="file")), by key: declarations, and
     // modules (their package's prefix and name)
     visibility: map<string, Visibility>,
 }
 
+from "std:fs" include paths;
+
 module packages {
-    // the directory a path is in ("." for none)
-    dir-name: func(path: string) -> string {
-        let length = path.len();
-        for offset in 0..length {
-            if path.byte-at(length - 1 - offset) == 47 {
-                if offset == length - 1 { return "/"; }
-                return path.substring(0, length - 1 - offset);
-            }
-        }
-        "."
-    }
+    // the directory a path is in ("." for none): std:fs's paths.dir-name (tools/lsp's; the
+    // compiler calls that)
+    dir-name: func(path: string) -> string { paths.dir-name(path) }
 
     // a path with its . and x/.. steps taken out (so one package is one path, however it is
     // reached)
@@ -47,7 +41,7 @@ module packages {
         for index in 0..length + 1 {
             if index == length || path.byte-at(index) == 47 {
                 let part = path.substring(start, index);
-                if part == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                if part == ".." && parts.len() > 0 && parts.last() != ".." {
                     parts.pop();
                 }
                 else if part != "." && part != "" { parts.push(part); }
@@ -115,7 +109,7 @@ module packages {
         }
         // (a package with views: the compiler's view-host module too, what they do with the host's
         // dom; once: an editor's next check lists it as one of its files)
-        let host-file = (if wait diagnostics.is-source-dir(prog.context, dir) { dir } else { dir-name(dir) }) + "/yel-view-host.yel";
+        let host-file = (if wait diagnostics.is-source-dir(prog.context, dir) { dir } else { paths.dir-name(dir) }) + "/yel-view-host.yel";
         if pkg.views && !files.contains(host-file) {
             prog.context.overlays.set(host-file, view-host-source(pkg.views-dom));
             let source = wait diagnostics.read-source(prog.context, host-file);
@@ -257,7 +251,7 @@ module packages {
         let dir = "";
         let id = "";
         if starts-at(spec, 0, "./") || starts-at(spec, 0, "../") {
-            dir = dir-name(sc.file) + "/" + spec;
+            dir = paths.dir-name(sc.file) + "/" + spec;
         } else if find-byte(spec, 58).unwrap-or(-1) > 0 {
             // ns:name, or ns:name/module: looked for as a directory `name` beside this package,
             // then in each -I directory. std:name is the standard library's: a directory of
@@ -268,7 +262,7 @@ module packages {
             let from-std = starts-with(id, "std:");
             let slash = find-byte(id, 47).unwrap-or(-1);
             if slash > 0 {
-                let module-name = id.substring(slash + 1, id.len());
+                let module-name = id.tail(slash + 1);
                 id = id.substring(0, slash);
                 if request.names.len() != 1 || request.names[0] != module-name {
                     diagnostics.report(
@@ -280,7 +274,7 @@ module packages {
                     );
                 }
             }
-            let name = id.substring(find-byte(id, 58).unwrap-or(-1) + 1, id.len());
+            let name = id.tail(find-byte(id, 58).unwrap-or(-1) + 1);
             if from-std && name == "core" {
                 diagnostics.report(
                     prog.context,
@@ -288,9 +282,9 @@ module packages {
                 );
                 return;
             }
-            let dirs: list<string> = if from-std { [prog.library,] } else { [dir-name(pkg.dir),] };
+            let dirs: list<string> = if from-std { [prog.library,] } else { [paths.dir-name(pkg.dir),] };
             if !from-std {
-                for directory in prog.search { dirs.push(directory); }
+                dirs.extend(prog.search);
             }
             // (a directory of that name only where it is that package: a package's folder of
             // its own named ui is not yel:ui, nor the package including it)
@@ -442,7 +436,7 @@ module packages {
         // (as the package's own files name each: module.name, or name)
         let names = tests.map({ function -> if function.scope.module == "" { function.name } else { "{function.scope.module}.{function.name}" } });
         let lines = if prog.context.test-exports { exported-runner(prog, tests, names) } else { process-runner(tests, names) };
-        let base = if wait diagnostics.is-source-dir(prog.context, root.dir) { root.dir } else { dir-name(root.dir) };
+        let base = if wait diagnostics.is-source-dir(prog.context, root.dir) { root.dir } else { paths.dir-name(root.dir) };
         let path = "{base}/yelc-test-runner.yel";
         prog.context.overlays.set(path, lines.join("\n"));
         let source = wait diagnostics.read-source(prog.context, path);
@@ -556,8 +550,8 @@ module packages {
     snapshot-file: func(function: Func) -> string {
         let file = function.scope.file;
         let slash = file.find-last("/").unwrap-or(-1);
-        let base = file.substring(slash + 1, file.len());
-        let stem = if base.ends-with(".yel") { base.substring(0, base.len() - 4) } else { base };
+        let base = file.tail(slash + 1);
+        let stem = base.strip-suffix(".yel").unwrap-or(base);
         if slash < 0 { "snapshots/{stem}.snap" } else { "{file.substring(0, slash)}/snapshots/{stem}.snap" }
     }
 
@@ -690,7 +684,7 @@ module packages {
             );
             return mkey;
         }
-        prog.wit-done.set(mkey, true);
+        prog.wit-done.add(mkey);
         let face = wp.interfaces[iface];
         let pkg: Package = {
             id: wp.id,
@@ -832,7 +826,7 @@ module packages {
                 );
             }
         }
-        for declaration in out { prog.decls.push(declaration); }
+        prog.decls.extend(out);
         mkey
     }
 
@@ -851,10 +845,10 @@ module packages {
     ) {
         let params: list<string> = [];
         let types: list<Type> = [];
-        for parameter in first { params.push(parameter); }
-        for parameter-type in first-types { types.push(parameter-type); }
-        for parameter in function.params { params.push(parameter); }
-        for parameter-type in wit-resolve-all(names, function.types) { types.push(parameter-type); }
+        params.extend(first);
+        types.extend(first-types);
+        params.extend(function.params);
+        types.extend(wit-resolve-all(names, function.types));
         let result = wit-resolve(names, function.result);
         if wit-missing-all(types) || wit-missing(result) { return; }
         out.push(Decl.extern-decl({

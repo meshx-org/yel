@@ -145,7 +145,7 @@ module llvm {
             bitcode.add-function-attributes(compilation, at, bitcode.nounwind());
             if small && compilation.funcs[at].defined { bitcode.add-function-attributes(compilation, at, bitcode.small()); }
             if !compilation.funcs[at].defined && made.pure.get-or(compilation.funcs[at].name, false) {
-                bitcode.add-function-attributes(compilation, at, concat(concat(bitcode.memory-none(), bitcode.nofree()), concat(bitcode.nosync(), bitcode.willreturn())));
+                bitcode.add-function-attributes(compilation, at, bitcode.memory-none().concat(bitcode.nofree()).concat(bitcode.nosync().concat(bitcode.willreturn())));
             }
         }
         bitcode.write(compilation)
@@ -888,21 +888,21 @@ module llvm {
     in-memory: func(ty: Types, function: IrFunc, given: Type) -> bool { gives-value(given) && size-align(ty, function, given)[0] > 16 }
 
     // the locals a func writes: assigns, stores into them, their address taken
-    written-locals: func(ir: IrFunc) -> map<s64, bool> {
-        let out: map<s64, bool> = map.new();
+    written-locals: func(ir: IrFunc) -> set<s64> {
+        let out: set<s64> = set.new();
         for node in flatten(ir.body) { writes(node, out); }
         out
     }
 
-    writes: func(node: Node, out: map<s64, bool>) {
+    writes: func(node: Node, out: set<s64>) {
         let held: list<s64> = [];
         match node.kind {
-            assign(assigned) => out.set(assigned.dest, true),
+            assign(assigned) => out.add(assigned.dest),
             store(stored) => reads(stored.target, held),
             address-of(target) => reads(target, held),
             _ => {}
         }
-        for local in held { out.set(local, true); }
+        for local in held { out.add(local); }
         for index in 0..operand-count(node) { writes(operand(node, index), out); }
     }
 
@@ -1052,7 +1052,7 @@ module llvm {
         let params: list<s64> = imported.params.map({ parameter -> value-type(lowering.types, lowering.ir, parameter) });
         let result = result-type(lowering.types, lowering.ir, imported.result);
         let at = bitcode.declared(compilation, imported.c-name, bitcode.func-type(compilation, result, params), params.len());
-        bitcode.set-attributes(compilation, at, [{ index: -1, attributes: concat(bitcode.string-attribute("wasm-import-module", imported.module), bitcode.string-attribute("wasm-import-name", imported.name)), },]);
+        bitcode.set-attributes(compilation, at, [{ index: -1, attributes: bitcode.string-attribute("wasm-import-module", imported.module).concat(bitcode.string-attribute("wasm-import-name", imported.name)), },]);
         at
     }
 
@@ -1204,7 +1204,7 @@ module llvm {
         let compilation = lowering.m;
         let name = called.c-name;
         if name.starts-with("y_sat_") {
-            let target = name.substring(6, name.len());
+            let target = name.tail(6);
             let from = called.args[0].ty;
             let width = int-bits(target);
             let intrinsic = "llvm.{if target.byte-at(0) == 115 { "fptosi" } else { "fptoui" }}.sat.i{width}.f{bits(from)}";
@@ -1299,7 +1299,7 @@ module llvm {
         let compilation = lowering.m;
         let skip = opt.type-args-before(called.args);
         let pointer = bitcode.pointer-type(compilation);
-        let name = if key.starts-with("yel:std/") { key.substring(8, key.len()) } else { key };
+        let name = key.strip-prefix("yel:std/").unwrap-or(key);
         let arg = { -> must(value(lowering, called.args[skip])) };
         if name == "streams.close" {
             let _ = c-function(lowering, "y_writer_close", bitcode.int-type(compilation, 8), [pointer,], [arg(),]);
@@ -1348,10 +1348,7 @@ module llvm {
         let gives = !is-unit(result) && !is-never(result);
         let result-layout = if gives { c-layout(lowering, result) } else { calling.scalar(lowering.abi, ScalarKind.integer, 8) };
         let signature = calling.signature(lowering.abi, layouts, some(result-layout));
-        let returning = match signature.result {
-            some(passed) => passed,
-            none => calling.direct(),
-        };
+        let returning = signature.result.unwrap-or(calling.direct());
         let params: list<s64> = [];
         let values: list<BcValue> = [];
         let attributes: list<BcParamAttributes> = [];
@@ -1370,7 +1367,7 @@ module llvm {
             let memory = scratch(lowering, result-layout);
             params.push(pointer);
             values.push(memory);
-            attributes.push({ index: 1, attributes: concat(bitcode.sret(value-type(lowering.types, lowering.ir, result)), bitcode.aligned(result-layout.align)), });
+            attributes.push({ index: 1, attributes: bitcode.sret(value-type(lowering.types, lowering.ir, result)).concat(bitcode.aligned(result-layout.align)), });
             written = some(memory);
         }
         for position in 0..args.len() {
@@ -1393,7 +1390,7 @@ module llvm {
                 let memory = scratch(lowering, layouts[position]);
                 store-as(lowering, memory, args[position], align-code(layouts[position].align));
                 if passing.how == PassingKind.byval {
-                    attributes.push({ index: params.len() + 1, attributes: concat(bitcode.byval(value-type(lowering.types, lowering.ir, argument-type)), bitcode.aligned(layouts[position].align)), });
+                    attributes.push({ index: params.len() + 1, attributes: bitcode.byval(value-type(lowering.types, lowering.ir, argument-type)).concat(bitcode.aligned(layouts[position].align)), });
                 }
                 params.push(pointer);
                 values.push(memory);
@@ -1406,7 +1403,7 @@ module llvm {
         if generator.core-imports.has(name) {
             let imported = generator.core-imports[name];
             if lowering.abi == "wasm32" {
-                attributes.push({ index: -1, attributes: concat(bitcode.string-attribute("wasm-import-module", imported.module), bitcode.string-attribute("wasm-import-name", imported.name)), });
+                attributes.push({ index: -1, attributes: bitcode.string-attribute("wasm-import-module", imported.module).concat(bitcode.string-attribute("wasm-import-name", imported.name)), });
             } else {
                 if imported.wasm-only { unsupported(lowering.ir, "the import {imported.module}#{imported.name} natively (std's host gives it)"); }
                 declared-name = imported.native;
@@ -1482,7 +1479,7 @@ module llvm {
         let ty = lowering.types;
         let parts = { types: list<Type>, first: list<list<s64>> ->
             let sizes: list<list<s64>> = [];
-            for known in first { sizes.push(known); }
+            sizes.extend(first);
             for given in types { sizes.push(size-align(ty, lowering.ir, given)); }
             let offsets = struct-offsets(sizes);
             for position in 0..types.len() { c-scalars(lowering, types[position], offset + offsets[first.len() + position], out); }
@@ -1633,13 +1630,6 @@ module llvm {
 
     store-as: func(lowering: Lower, address: BcValue, value: BcValue, align: u64) {
         let _ = inst(lowering, 44, [BcOperand.value(address), BcOperand.value(value), BcOperand.raw(align), BcOperand.raw(0),], false);
-    }
-
-    concat: func(one: list<u64>, other: list<u64>) -> list<u64> {
-        let out: list<u64> = [];
-        for value in one { out.push(value); }
-        for value in other { out.push(value); }
-        out
     }
 
     // a / b or a % b: a division by zero stops the program (yel: division by zero), a signed one by
@@ -1807,18 +1797,15 @@ module llvm {
 
     // the global holding text, made once
     bytes-global: func(compilation: BcModule, text: string) -> s64 {
-        for index in 0..compilation.globals.len() {
-            let global = compilation.globals[index];
-            if !global.terminated && !global.external && global.align == 1 && global.bytes == text { return index; }
-        }
+        let found = compilation.globals.find-index({ global -> !global.terminated && !global.external && global.align == 1 && global.bytes == text });
+        if found >= 0 { return found; }
         bitcode.add-bytes(compilation, "yel.string.{compilation.globals.len()}", text)
     }
 
     // a global holding a C string (a message for the runtime's y_die): its index, made once
     c-string-global: func(compilation: BcModule, text: string) -> s64 {
-        for index in 0..compilation.globals.len() {
-            if compilation.globals[index].terminated && compilation.globals[index].bytes == text { return index; }
-        }
+        let found = compilation.globals.find-index({ global -> global.terminated && global.bytes == text });
+        if found >= 0 { return found; }
         bitcode.add-c-string(compilation, "yel.c-string.{compilation.globals.len()}", text)
     }
 
@@ -2616,7 +2603,7 @@ module llvm {
             match value(lowering, make.parts[position]) {
                 some(evaluated) => {
                     let operands = [BcOperand.value(made), BcOperand.value(evaluated),];
-                    for index in indices { operands.push(index); }
+                    operands.extend(indices);
                     made = must(inst(lowering, 27, operands, true));
                 }
                 none => {}
@@ -2676,7 +2663,7 @@ module llvm {
             fixed-list(fixed) => {
                 let out: list<list<s64>> = [];
                 for position in 0..fixed.len {
-                    for path in pointer-paths(ty, function, fixed.item) { out.push(prefixed([0, position,], path)); }
+                    for path in pointer-paths(ty, function, fixed.item) { out.push([0, position,].concat(path)); }
                 }
                 out
             }
@@ -2684,10 +2671,10 @@ module llvm {
             future-type(_) => itself,
             seq-type(_) => itself,
             stream-type(_) => itself,
-            option-type(contained) => pointer-paths(ty, function, contained).map({ path -> prefixed([1,], path) }),
+            option-type(contained) => pointer-paths(ty, function, contained).map({ path -> [1,].concat(path) }),
             result-type(outcome) => {
-                let out = pointer-paths(ty, function, outcome.ok).map({ path -> prefixed([1,], path) });
-                for path in pointer-paths(ty, function, outcome.err) { out.push(prefixed([2,], path)); }
+                let out = pointer-paths(ty, function, outcome.ok).map({ path -> [1,].concat(path) });
+                for path in pointer-paths(ty, function, outcome.err) { out.push([2,].concat(path)); }
                 out
             }
             tuple-type(xs) => parts-pointers(ty, function, xs, 0),
@@ -2723,7 +2710,7 @@ module llvm {
         let pointer-size = calling.pointer-bytes(ty.abi);
         let parts = { types: list<Type>, first: list<list<s64>> ->
             let sizes: list<list<s64>> = [];
-            for known in first { sizes.push(known); }
+            sizes.extend(first);
             for given in types { sizes.push(size-align(ty, function, given)); }
             let offsets = struct-offsets(sizes);
             let out: list<s64> = [];
@@ -2768,7 +2755,7 @@ module llvm {
     // a pointer of a value (held) at its path (pointer-paths'): a part of it, or one in a union's
     // word (the path's last step -1 - (the word's bytes * 100 + where in it)), read as a pointer
     union-word: func(lowering: Lower, held: BcValue, path: list<s64>) -> BcValue {
-        let last = if path.len() > 0 { path[path.len() - 1] } else { 0 };
+        let last = if path.len() > 0 { path.last() } else { 0 };
         if last >= 0 { return extract(lowering, held, path); }
         let code = -1 - last;
         let word-bytes = code / 100;
@@ -2784,15 +2771,8 @@ module llvm {
     parts-pointers: func(ty: Types, function: IrFunc, parts: list<Type>, first: s64) -> list<list<s64>> {
         let out: list<list<s64>> = [];
         for index in 0..parts.len() {
-            for path in pointer-paths(ty, function, parts[index]) { out.push(prefixed([first + index,], path)); }
+            for path in pointer-paths(ty, function, parts[index]) { out.push([first + index,].concat(path)); }
         }
-        out
-    }
-
-    prefixed: func(head: list<s64>, rest: list<s64>) -> list<s64> {
-        let out: list<s64> = [];
-        for step in head { out.push(step); }
-        for step in rest { out.push(step); }
         out
     }
 
@@ -2954,11 +2934,11 @@ module llvm {
 
     // an async func's name, as YEL_ASYNC_TRACE tells its tasks (std's without its package)
     task-name: func(ir: IrFunc) -> string {
-        if ir.key.starts-with("yel:std/") { ir.key.substring(8, ir.key.len()) } else { ir.key }
+        ir.key.strip-prefix("yel:std/").unwrap-or(ir.key)
     }
 
     // an async func's start: s_<name>, as the C backend names it
-    start-name: func(function: IrFunc) -> string { "s" + function.c-name.substring(1, function.c-name.len()) }
+    start-name: func(function: IrFunc) -> string { "s" + function.c-name.tail(1) }
 
     // its frame: the header, its result, each local (a () one's a byte, as C's yunit)
     task-frame: func(ty: Types, function: IrFunc) -> s64 {
@@ -3066,7 +3046,7 @@ module llvm {
         let compilation = lowering.m;
         let ir = lowering.ir;
         let pointer = bitcode.pointer-type(compilation);
-        let at = bitcode.add-func(compilation, "y_trace_Q" + ir.c-name.substring(1, ir.c-name.len()), bitcode.func-type(compilation, bitcode.void-type(compilation), [pointer,]), 1, true, true);
+        let at = bitcode.add-func(compilation, "y_trace_Q" + ir.c-name.tail(1), bitcode.func-type(compilation, bitcode.void-type(compilation), [pointer,]), 1, true, true);
         let task = new-lower(lowering.types, lowering.made, compilation.funcs[at], ir, lowering.index, lowering.externs);
         task.task-type = lowering.task-type;
         let mark = bitcode.declared(compilation, "y_mark", bitcode.func-type(compilation, bitcode.void-type(compilation), [pointer,]), 1);
@@ -3149,7 +3129,7 @@ module llvm {
         let i8 = bitcode.int-type(compilation, 8);
         let pointer = bitcode.pointer-type(compilation);
         let word = align-code(8);
-        let name = if key.starts-with("yel:std/") { key.substring(8, key.len()) } else { key };
+        let name = key.strip-prefix("yel:std/").unwrap-or(key);
         // its arguments, after its type arguments
         let skip = opt.type-args-before(called.args);
         let args: list<BcValue> = [];
@@ -3674,7 +3654,7 @@ module llvm {
                 count = members.len();
                 for member in members { parts.push(some(member)); }
                 let sizes: list<list<s64>> = [[4, 4,],];
-                for measured in layout(members) { sizes.push(measured); }
+                sizes.extend(layout(members));
                 offsets = struct-offsets(sizes);
             }
             named(type-name) => {

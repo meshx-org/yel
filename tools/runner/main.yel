@@ -26,7 +26,7 @@
 // and the exit is 1.
 
 from "std:cli" include environment, exit;
-from "std:filesystem" include types, preopens;
+from "std:fs" include fs, paths;
 from "std:process" include process;
 
 // what a test's header says
@@ -55,7 +55,8 @@ main: async func() {
         err(why) => failed("{test}: {why}"),
     };
     if header.skip.contains(backend) { return; }
-    let name = test.substring(match test.find-last("/") { some(slash) => slash + 1, none => 0, }, test.len() - 4);
+    let base = paths.base-name(test);
+    let name = base.substring(0, base.len() - 4);
     if header.negative {
         if backend == "native" { wait negative(yelc, test, out + "/" + name, header); }
         return;
@@ -67,9 +68,9 @@ main: async func() {
     }
     if backend != "native" { failed("{test}: no backend {backend}"); }
     // cc: what comes before -- its flags, after it the libraries, the C between
-    let rest = given.slice(5, given.len());
+    let rest = given.tail(5);
     let stressed = rest.len() == 0 || rest[0] != "--no-gc-stress";
-    if !stressed { rest = rest.slice(1, rest.len()); }
+    if !stressed { rest = rest.tail(1); }
     let split = rest.index-of("--");
     if rest.len() == 0 || split < 0 { failed("runner: native wants <cc> [flags...] -- [libraries...]"); }
     let translated = out + "/" + name + ".c";
@@ -77,8 +78,8 @@ main: async func() {
     let compiling = [yelc, test, translated,];
     command(test, "compiled", compiling, out + "/" + name + ".compile");
     let linking = rest.slice(0, split);
-    for one in ["-o", executable, translated,] { linking.push(one); }
-    for one in rest.slice(split + 1, rest.len()) { linking.push(one); }
+    linking.extend(["-o", executable, translated,]);
+    linking.extend(rest.tail(split + 1));
     command(test, "linked", linking, out + "/" + name + ".link");
     wait ran(test, "run", [executable,], [], out + "/" + name, header, expected);
     if stressed { wait ran(test, "run under GC stress", [executable,], [("YEL_GC_STRESS", "1"),], out + "/" + name + ".stress", header, expected); }
@@ -97,9 +98,9 @@ parsed: func(source: string) -> result<Header, string> {
             return ok(header);
         }
         if !line.starts-with("// ") { return err("{index + 1}: a header line is a comment (// key: value)"); }
-        let entry = line.substring(3, line.len());
+        let entry = line.tail(3);
         let (key, value) = match entry.find(": ") {
-            some(at) => (entry.substring(0, at), entry.substring(at + 2, entry.len()).trim()),
+            some(at) => (entry.substring(0, at), entry.tail(at + 2).trim()),
             none => { return err("{index + 1}: no key: {entry}"); }
         };
         if key == "description" {
@@ -133,7 +134,7 @@ listed: func(value: string) -> list<string> {
 
 // command run, its output to file: a failure where it cannot run or does not end with 0
 command: func(test: string, what: string, arguments: list<string>, file: string) {
-    match process.run-with(arguments[0], arguments.slice(1, arguments.len()), "", [], file) {
+    match process.run-with(arguments[0], arguments.tail(1), "", [], file) {
         ok(ended) => match ended {
             code(status) => { if status != 0 { failed("{test}: not {what} (exit {status}): {arguments.join(" ")}, see {file}"); } }
             signal(signalled) => failed("{test}: not {what} (signal {signalled}): {arguments.join(" ")}"),
@@ -155,7 +156,7 @@ ran: async func(
     // (sh: standard output and error to one file, in the order written)
     let script = "\"$@\" > \"{at}.out\" 2>&1";
     let shell = ["-c", script, "sh",];
-    for one in arguments { shell.push(one); }
+    shell.extend(arguments);
     let code = match process.run-with("sh", shell, "", variables, "") {
         ok(ended) => match ended {
             code(status) => status,
@@ -188,10 +189,10 @@ negative: async func(yelc: string, test: string, at: string, header: Header) {
     let well = true;
     for entry in header.expected {
         if entry.starts-with("error: ") {
-            let want = entry.substring(7, entry.len());
+            let want = entry.tail(7);
             wanted += 1;
             let (place, message) = match want.find(": ") {
-                some(colon) => (want.substring(0, colon), want.substring(colon + 2, want.len())),
+                some(colon) => (want.substring(0, colon), want.tail(colon + 2)),
                 none => (want, want),
             };
             // (a place in another file, one in the test, or none: the whole line the message)
@@ -205,7 +206,7 @@ negative: async func(yelc: string, test: string, at: string, header: Header) {
             if !lines.contains("error: {said}") || !output.contains("--> {where}") { well = false; }
         } else {
             let kind = entry.substring(0, entry.find(": ").unwrap-or(0));
-            if !output.contains("= {kind}: {entry.substring(kind.len() + 2, entry.len())}") { well = false; }
+            if !output.contains("= {kind}: {entry.tail(kind.len() + 2)}") { well = false; }
         }
     }
     let errors = lines.filter({ one -> one.starts-with("error: ") }).len();
@@ -230,27 +231,8 @@ failed: func(message: string) -> never {
 
 // a file's bytes (none: it cannot be read)
 read: async func(at: string) -> option<string> {
-    let dirs = preopens.get-directories();
-    for index in 1..dirs.len() { dirs[index].0.drop(); }
-    let root = dirs[0].0;
-    let opened = wait root.open-at(types.path-flags.symlink-follow, at, types.open-flags.create & types.open-flags.directory, types.descriptor-flags.read);
-    root.drop();
-    match opened {
-        ok(file) => {
-            let (bytes, reading) = file.read-via-stream(0);
-            let out = buffer(65536);
-            loop {
-                let chunk = wait streams.read-some(bytes, 65536);
-                if chunk.len() == 0 { break; }
-                out.push-bytes(chunk);
-            }
-            let ended = wait reading;
-            file.drop();
-            match ended {
-                ok(_) => some(out.to-string()),
-                err(_) => none,
-            }
-        }
+    match wait fs.read-text(at) {
+        ok(text) => some(text),
         err(_) => none,
     }
 }

@@ -333,7 +333,7 @@ tests-in: func(b: build.builder, dir: string) -> list<string> {
     let out: list<string> = [];
     for entry in b.entries(dir) {
         if entry.ends-with("/") {
-            for inner in tests-in(b, dir + "/" + entry.substring(0, entry.len() - 1)) { out.push(inner); }
+            out.extend(tests-in(b, dir + "/" + entry.substring(0, entry.len() - 1)));
         } else if entry.ends-with(".yel") {
             out.push(dir + "/" + entry);
         }

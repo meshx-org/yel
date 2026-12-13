@@ -42,7 +42,7 @@ written-type: func(t0: Type) -> string { shown-type(t0, true) }
 // a type's key without its package (pkg/m.t: m.t)
 written-name: func(key: string) -> string {
     match key.find-last("/") {
-        some(slash) => key.substring(slash + 1, key.len()),
+        some(slash) => key.tail(slash + 1),
         none => key,
     }
 }
@@ -535,7 +535,7 @@ children: func(t0: Type) -> list<Type> {
         fixed-list(fixed) => [fixed.item,],
         func-type(signature) => {
             let out: list<Type> = [];
-            for parameter in signature.params { out.push(parameter); }
+            out.extend(signature.params);
             out.push(signature.result);
             out
         }
@@ -604,7 +604,7 @@ rebuild: func(t0: Type, cs: list<Type>) -> Type {
     match resolved {
         list-type(_) => Type.list-type(cs[0]),
         fixed-list(fixed) => Type.fixed-list({ item: cs[0], len: fixed.len, }),
-        func-type(_) => Type.func-type({ params: cs.slice(0, cs.len() - 1), result: cs[cs.len() - 1], }),
+        func-type(_) => Type.func-type({ params: cs.slice(0, cs.len() - 1), result: cs.last(), }),
         map-type(_) => Type.map-type({ key: cs[0], value: cs[1], }),
         option-type(_) => Type.option-type(cs[0]),
         result-type(_) => Type.result-type({ ok: cs[0], err: cs[1], }),

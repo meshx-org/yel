@@ -21,9 +21,9 @@ module gen {
     flow-facts: func(
         generator: Gen,
         funcs: list<IrFunc>,
-        pointer-types: map<Name, bool>,
+        pointer-types: set<Name>,
         value-payloads: map<Name, list<Type>>,
-        func-holders: map<Name, bool>,
+        func-holders: set<Name>,
         externs: map<string, RuntimeEffect>,
     ) -> Facts {
         let facts: Facts = {
@@ -54,9 +54,9 @@ module gen {
     }
 
     // the @(observable) resources, by name (what escape.yel's param-changes stops at)
-    observable-types: func(generator: Gen) -> map<Name, bool> {
-        let found: map<Name, bool> = map.new();
-        for record-name in generator.symbols.records.keys() { if generator.symbols.records[record-name].observable { found.set(record-name, true); } }
+    observable-types: func(generator: Gen) -> set<Name> {
+        let found: set<Name> = set.new();
+        for record-name in generator.symbols.records.keys() { if generator.symbols.records[record-name].observable { found.add(record-name); } }
         found
     }
 
@@ -65,7 +65,7 @@ module gen {
         for function in funcs {
             if facts.groups.has(function.name) {
                 let gr = facts.groups[function.name];
-                let start = intern("s" + function.c-name.substring(1, function.c-name.len()));
+                let start = intern("s" + function.c-name.tail(1));
                 let owned: list<bool> = if function.async && given.has(start) { given[start] } else { [] };
                 for index in 0..function.locals.len() {
                     if owned-end(function, gr, index, owned) { release-local(generator, function, index); }
@@ -87,9 +87,7 @@ module gen {
         let given: map<Name, list<bool>> = map.new();
         let taken: set<Name> = set.new();
         let seen: set<Name> = set.new();
-        let all: list<IrFunc> = [];
-        for function in funcs { all.push(function); }
-        for helper in generator.helpers { all.push(helper); }
+        let all: list<IrFunc> = list.concat(funcs, generator.helpers);
         for function in all {
             if seen.has(function.name) { continue; }
             seen.add(function.name);
@@ -192,7 +190,7 @@ module gen {
         for name in generator.wit-externs.keys() {
             let native = generator.funcs[name].c-name;
             out.add(intern(native));
-            out.add(intern("s" + native.substring(1, native.len())));
+            out.add(intern("s" + native.tail(1)));
         }
         out
     }
@@ -217,7 +215,7 @@ module gen {
             }
             func-ref(referred) => {
                 taken.add(referred.name);
-                if starts-at(referred.c-name, 0, "u_") { taken.add(intern("s" + referred.c-name.substring(1, referred.c-name.len()))); }
+                if starts-at(referred.c-name, 0, "u_") { taken.add(intern("s" + referred.c-name.tail(1))); }
             }
             _ => {}
         }

@@ -16,7 +16,7 @@ module stmts {
         }
         gen.push-pending(g);
         // a generator's body yields at least once (one that never does is no generator)
-        match g.yields[g.yields.len() - 1] {
+        match g.yields.last() {
             some(item) => {
                 if g.results.len() == 1 {
                     let y = "yield {exprs.expr(g, item, depth, true)};";
@@ -57,11 +57,8 @@ module stmts {
     }
 
     one: func(g: Gen, depth: s64, indent: string) -> string {
-        let in-loop = g.loops[g.loops.len() - 1] > 0;
-        let generator = match g.yields[g.yields.len() - 1] {
-            some(_) => true,
-            none => false,
-        };
+        let in-loop = g.loops.last() > 0;
+        let generator = g.yields.last().is-some();
         let names = ["let", "let", "let", "let-infer", "assign", "assign", "field", "push", "set-item", "map-set", "if", "if", "for-range", "for-list", "loop", "match", "print", "print", "call", "let-pattern", "readonly", "sort", "for-gen", "return",];
         let k = dice.pick(g.dice, names);
         if in-loop && dice.chance(g.dice, 8) { k = "break"; }
@@ -102,13 +99,13 @@ module stmts {
             return "if {exprs.parens(exprs.expr(g, Ty.bool-t, d, true))} {gen.lb()} {word}; {gen.rb()}";
         }
         if k == "yield" {
-            match g.yields[g.yields.len() - 1] {
+            match g.yields.last() {
                 some(item) => { return "yield {exprs.expr(g, item, d, true)};"; }
                 none => {}
             }
         }
         if k == "return" && !generator {
-            let result = g.results[g.results.len() - 1];
+            let result = g.results.last();
             let value = match result {
                 unit-t => "",
                 _ => " " + exprs.expr(g, result, d, true),
@@ -394,7 +391,7 @@ module stmts {
         let items: list<string> = [];
         for i in 0..dice.between(g.dice, 0, 4) { items.push(exprs.expr(g, x, d, true)); }
         let t = Ty.list-t(x);
-        g.scopes[g.scopes.len() - 1].push({ name: name, ty: t, mutable: false, readonly: true, });
+        g.scopes.last().push({ name: name, ty: t, mutable: false, readonly: true, });
         "let {name}: {types.show(t)} & readonly = [" + items.join(", ") + (if items.len() > 0 { ",]" } else { "]" }) + ";"
     }
 }

@@ -72,7 +72,7 @@ module grammar {
         let green = tree.finish-file(parsing.tree);
         if !context.exits { context.trees.set(source, green); }
         match context.cache {
-            some(cache) => cache.files.set(path, { text: text, green: green, errors: context.errors.slice(before, context.errors.len()), source: source, }),
+            some(cache) => cache.files.set(path, { text: text, green: green, errors: context.errors.tail(before), source: source, }),
             none => {}
         }
         green
@@ -134,7 +134,7 @@ module grammar {
     // the token o units past the next (a string's: its start), the end of the file's past the last
     tok: func(parsing: Grammar, offset: s64) -> Token {
         let at = unit-at(parsing, offset);
-        if at >= parsing.toks.len() { return parsing.toks[parsing.toks.len() - 1]; }
+        if at >= parsing.toks.len() { return parsing.toks.last(); }
         if at < 0 { return parsing.toks[0]; }
         parsing.toks[at]
     }
@@ -209,7 +209,7 @@ module grammar {
     // the index of the unit at o, within the tokens (the end of the file's past them)
     @(private) index-at: func(parsing: Grammar, offset: s64) -> s64 {
         let at = if offset == 0 { parsing.pos } else { unit-at(parsing, offset) };
-        if at >= parsing.toks.len() { parsing.toks.len() - 1 } else if at < 0 { 0 } else { at }
+        number.clamp(at, 0, parsing.toks.len() - 1)
     }
 
     // whether the unit at o is the operator or name v (a name written %name is never the keyword
@@ -311,17 +311,17 @@ module grammar {
                 let opener = if token.text == "\}" { "\{" } else if token.text == ")" { "(" } else { "[" };
                 // the brackets it closes past, left open, given up
                 loop {
-                    if open.len() == 0 || open[open.len() - 1] == opener { break; }
+                    if open.len() == 0 || open.last() == opener { break; }
                     open.pop();
                 }
                 if open.len() == 0 {
                     // the holder's: left for it
-                    return if index >= parsing.pos { index } else { parsing.pos };
+                    return number.max(index, parsing.pos);
                 }
                 open.pop();
                 if open.len() == 0 && token.text == "\}" && index + 1 >= parsing.pos {
                     let after = parsing.next-unit[index];
-                    let following = if after < parsing.toks.len() { parsing.toks[after] } else { parsing.toks[parsing.toks.len() - 1] };
+                    let following = if after < parsing.toks.len() { parsing.toks[after] } else { parsing.toks.last() };
                     // if … { } else { }: the else is the statement's too; a ; after it, taken
                     if following.kind == TokenKind.op && following.text == ";" { return parsing.next-unit[after]; }
                     if !(following.kind == TokenKind.id && following.text == "else") { return after; }
@@ -675,9 +675,9 @@ module grammar {
     // the node the parser finished last (an expression just parsed: what follows it may depend on
     // what it is)
     last-node: func(parsing: Grammar) -> option<GreenNode> {
-        let holder = parsing.tree.open[parsing.tree.open.len() - 1];
+        let holder = parsing.tree.open.last();
         if holder.children.len() == 0 { return none; }
-        match holder.children[holder.children.len() - 1] {
+        match holder.children.last() {
             node(inner) => some(inner),
             token(_) => none,
         }

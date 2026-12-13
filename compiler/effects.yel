@@ -117,8 +117,7 @@ module effects {
             for index in 0..function.locals.len() {
                 match function.locals[index].binding {
                     some(mark) => {
-                        if !viewing.locals.has(mark) { viewing.locals.set(mark, []); }
-                        viewing.locals[mark].push({ func: key, local: index, });
+                        viewing.locals.get-or-add(mark, { -> [] }).push({ func: key, local: index, });
                     }
                     none => {}
                 }
@@ -156,7 +155,7 @@ module effects {
                         }
                     }
                 } else {
-                    viewing.lent.set(function.key, lent.map({ ls -> ls.slice(0, ls.len()) }));
+                    viewing.lent.set(function.key, lent.map({ ls -> ls.copy() }));
                 }
                 let top = facts.new-top[key];
                 viewing.new-top.set(function.key, if viewing.new-top.has(function.key) { viewing.new-top[function.key] && top } else { top });
@@ -758,19 +757,19 @@ module effects {
     sub-exprs: func(expression: Expr, out: list<Expr>) {
         match expression.kind {
             field(accessed) => out.push(accessed.target),
-            call(called) => { for argument in called.args { out.push(argument); } }
+            call(called) => out.extend(called.args),
             method(invoked) => {
                 out.push(invoked.target);
-                for argument in invoked.args { out.push(argument); }
+                out.extend(invoked.args);
             }
             apply(applied) => {
                 out.push(applied.callee);
-                for argument in applied.args { out.push(argument); }
+                out.extend(applied.args);
             }
             record-lit(fields) => { for entry in fields { out.push(entry.value); } }
-            list-lit(xs) => { for item in xs { out.push(item); } }
-            tuple-lit(xs) => { for item in xs { out.push(item); } }
-            interp(xs) => { for item in xs { out.push(item); } }
+            list-lit(xs) => out.extend(xs),
+            tuple-lit(xs) => out.extend(xs),
+            interp(xs) => out.extend(xs),
             binary(operation) => {
                 out.push(operation.left);
                 out.push(operation.right);
@@ -782,7 +781,7 @@ module effects {
             try-as(attempted) => out.push(attempted.value),
             start-expr(started) => out.push(started),
             yield-expr(yielded) => out.push(yielded),
-            wait-expr(waiting) => { for awaited in waiting.values { out.push(awaited); } }
+            wait-expr(waiting) => out.extend(waiting.values),
             _ => {}
         }
     }

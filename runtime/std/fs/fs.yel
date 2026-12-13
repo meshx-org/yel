@@ -28,6 +28,7 @@ module fs {
         let opened = wait root.open-at(
             types.path-flags.symlink-follow,
             path,
+            // (no open flags: two flags that share none, intersected)
             types.open-flags.create & types.open-flags.directory,
             types.descriptor-flags.read,
         );

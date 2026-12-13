@@ -79,7 +79,7 @@ module rpc {
             match line.find(":") {
                 some(colon) => {
                     if line.substring(0, colon).trim().to-lower() == "content-length" {
-                        length = parse-int(line.substring(colon + 1, line.len()).trim()).unwrap-or(-1);
+                        length = parse-int(line.tail(colon + 1).trim()).unwrap-or(-1);
                     }
                 }
                 none => {}
@@ -87,7 +87,7 @@ module rpc {
         }
         let body-start = header-end + 4;
         if length < 0 {
-            connection.pending = connection.pending.substring(body-start, connection.pending.len());
+            connection.pending = connection.pending.tail(body-start);
             return Frame.malformed("a header with no Content-Length");
         }
         // the body: length bytes past the blank line
@@ -96,7 +96,7 @@ module rpc {
             if !wait fill(connection) { return Frame.malformed("stdin ends inside a message's body"); }
         }
         let body = connection.pending.substring(body-start, body-start + length);
-        connection.pending = connection.pending.substring(body-start + length, connection.pending.len());
+        connection.pending = connection.pending.tail(body-start + length);
         Frame.message(body)
     }
 

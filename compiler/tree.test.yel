@@ -59,7 +59,7 @@ module tree-tests {
                 }
                 at = token.end;
             }
-            if !trivia(text.substring(at, text.len())) { expect.fail("{path}: its end is no token's"); }
+            if !trivia(text.tail(at)) { expect.fail("{path}: its end is no token's"); }
         }
     }
 

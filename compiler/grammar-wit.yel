@@ -56,7 +56,7 @@ module grammar {
                 let full = package-id(parsing);
                 pkg.id = without-version(full);
                 if pkg.id != full {
-                    pkg.version = full.substring(pkg.id.len() + 1, full.len());
+                    pkg.version = full.tail(pkg.id.len() + 1);
                 }
             } else if at(parsing, "interface") {
                 advance(parsing);

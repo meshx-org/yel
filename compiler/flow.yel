@@ -171,8 +171,7 @@ module flow {
     // keys in a depth-first walk's postorder over what each calls: a func after the funcs it calls
     // (but where they call each other)
     callees-first: func(keys: list<Name>, callees: map<Name, list<Name>>) -> list<Name> {
-        let known: set<Name> = set.new();
-        for key in keys { known.add(key); }
+        let known = set.of(keys);
         let seen: set<Name> = set.new();
         let order: list<Name> = [];
         // the walk's stack: each func, and how many of its callees are walked

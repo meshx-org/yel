@@ -99,7 +99,7 @@ module lower {
 
     @(private) declaration-made: func(lowering: Lowerer, node: SyntaxNode, out: list<Decl>) {
         declaration(lowering, node, out);
-        for extra in lowering.made { out.push(extra); }
+        out.extend(lowering.made);
         lowering.made = [];
     }
 
@@ -120,10 +120,7 @@ module lower {
 
     // its first child node of kind
     first-of: func(node: SyntaxNode, kind: NodeKind) -> option<SyntaxNode> {
-        for child in tree.child-nodes(node) {
-            if tree.kind(child) == kind { return some(child); }
-        }
-        none
+        tree.child-nodes(node).find({ child -> tree.kind(child) == kind })
     }
 
     // its own tokens (not its children's), whitespace and comments left out
@@ -139,15 +136,12 @@ module lower {
 
     // its first own token that is a name (its text past a %: the name's)
     first-name: func(node: SyntaxNode) -> option<SyntaxToken> {
-        for token in tokens(node) {
-            if token.green.kind == TokenKind.id { return some(token); }
-        }
-        none
+        tokens(node).find({ token -> token.green.kind == TokenKind.id })
     }
 
     // a name token's name (%name: what follows the %)
     token-name: func(token: SyntaxToken) -> string {
-        if token.green.text.starts-with("%") { token.green.text.substring(1, token.green.text.len()) } else { token.green.text }
+        if token.green.text.starts-with("%") { token.green.text.tail(1) } else { token.green.text }
     }
 
     // the first and the last token in it (its children's too), whitespace and comments left out
@@ -402,7 +396,7 @@ module lower {
         let names = tokens(node).filter({ token -> token.green.kind == TokenKind.id || is-word(token, ".") });
         if names.len() == 0 { return; }
         let first = token-span(lowering, names[0]);
-        let last = token-span(lowering, names[names.len() - 1]);
+        let last = token-span(lowering, names.last());
         lowering.context.uses.push({
             span: { source: first.source, line: first.line, col: first.col, end-line: last.end-line, end-col: last.end-col, },
             key: "builtin:{name}",
@@ -611,9 +605,7 @@ module lower {
             alt(ps) => {
                 if !may-bind(pat) { return [pat,]; }
                 let out: list<Pattern> = [];
-                for pattern in ps {
-                    for alternative in alternatives(pattern) { out.push(alternative); }
-                }
+                for pattern in ps { out.extend(alternatives(pattern)); }
                 out
             }
             case(pc) => {
@@ -661,8 +653,7 @@ module lower {
             let next: list<list<Pattern>> = [];
             for prefix in out {
                 for alternative in alternatives(pattern) {
-                    let one: list<Pattern> = [];
-                    for part in prefix { one.push(part); }
+                    let one: list<Pattern> = prefix.copy();
                     one.push(alternative);
                     next.push(one);
                 }
@@ -727,7 +718,7 @@ module lower {
         if kind == NodeKind.regex-lit { return regex(lowering, syntax-node); }
         if kind == NodeKind.directive {
             let written = tokens(syntax-node)[0].green.text;
-            return node(ExprKind.directive({ name: written.substring(1, written.len()), args: args(lowering, syntax-node), }), node-span(lowering, syntax-node));
+            return node(ExprKind.directive({ name: written.tail(1), args: args(lowering, syntax-node), }), node-span(lowering, syntax-node));
         }
         if kind == NodeKind.unit-expr { return node(ExprKind.unit, node-span-first-token(lowering, syntax-node)); }
         if kind == NodeKind.paren-expr { return part(0); }
@@ -774,9 +765,7 @@ module lower {
         if kind == NodeKind.match-expr {
             let value = part(0);
             let arms: list<Arm> = [];
-            for arm in nodes-of(syntax-node, NodeKind.match-arm) {
-                for alternative in arm-each(lowering, arm) { arms.push(alternative); }
-            }
+            for arm in nodes-of(syntax-node, NodeKind.match-arm) { arms.extend(arm-each(lowering, arm)); }
             return node(ExprKind.match-expr({ value: value, arms: arms, }), node-span(lowering, syntax-node));
         }
         if kind == NodeKind.block { return node(ExprKind.block(block(lowering, syntax-node)), node-span(lowering, syntax-node)); }
@@ -919,7 +908,7 @@ module lower {
         for position in 0..count {
             let chosen = alternatives(pattern(lowering, parts[0], false))[position];
             let guard: option<Expr> = if guarded && parts.len() > 1 { some(expr(lowering, parts[1])) } else { none };
-            let body-node = parts[parts.len() - 1];
+            let body-node = parts.last();
             let body = if parts.len() < (if guarded { 3 } else { 2 }) {
                 node(ExprKind.unit, nowhere())
             } else if tree.kind(body-node) == NodeKind.block {
@@ -948,10 +937,7 @@ module lower {
                     spans.push(nowhere());
                 }
             }
-            types.push(match first-node(child) {
-                some(ty) => some(parse-type(lowering, ty)),
-                none => none,
-            });
+            types.push(first-node(child).map({ ty -> parse-type(lowering, ty) }));
         }
         let arrow = nowhere();
         for token in tokens(node) {
@@ -1124,7 +1110,7 @@ module lower {
         let written = token.green.text;
         let close = written.find-last("/").unwrap-or(0);
         let pattern = written.substring(1, close);
-        let flags = written.substring(close + 1, written.len());
+        let flags = written.tail(close + 1);
         let program = match regexp.compile(pattern, flags) {
             ok(compiled) => compiled,
             err(problem) => {
@@ -1187,7 +1173,7 @@ module lower {
             } else {
                 none
             };
-            let value = if parts.len() > 0 { expr(lowering, parts[parts.len() - 1]) } else { node(ExprKind.unit, nowhere()) };
+            let value = if parts.len() > 0 { expr(lowering, parts.last()) } else { node(ExprKind.unit, nowhere()) };
             if destructures { return Stmt.let-pattern({ pattern: bound, ty: ty, value: value, }); }
             let named-at = after-word(lowering, syntax-node, "let");
             let name = match first-name-after(syntax-node, "let") {
@@ -1219,7 +1205,7 @@ module lower {
             let ranged = has(syntax-node, "..") || has(syntax-node, "..=");
             let start = if parts.len() > 0 { expr(lowering, parts[0]) } else { node(ExprKind.unit, nowhere()) };
             let stop: option<Expr> = if ranged && parts.len() > 1 { some(expr(lowering, parts[1])) } else { none };
-            let body = if parts.len() > 0 && tree.kind(parts[parts.len() - 1]) == NodeKind.block { block(lowering, parts[parts.len() - 1]) } else { empty-block() };
+            let body = if parts.len() > 0 && tree.kind(parts.last()) == NodeKind.block { block(lowering, parts.last()) } else { empty-block() };
             return Stmt.for-stmt({
                 name: name,
                 start: start,
@@ -1306,7 +1292,7 @@ module lower {
             none => nowhere(),
         };
         let source = if parts.len() > 0 { expr(lowering, parts[0]) } else { node(ExprKind.unit, nowhere()) };
-        let body = if parts.len() > 1 { block(lowering, parts[parts.len() - 1]) } else { empty-block() };
+        let body = if parts.len() > 1 { block(lowering, parts.last()) } else { empty-block() };
         let sp = node-span(lowering, syntax-node);
         let s-name = "~stream";
         let read = node(ExprKind.method({
@@ -1481,7 +1467,7 @@ module lower {
                 if depth == 0 { return lowering.text.substring(from, token.offset); }
             }
         }
-        lowering.text.substring(from, lowering.text.len())
+        lowering.text.tail(from)
     }
 
     // what a declaration node declares
@@ -1506,7 +1492,7 @@ module lower {
                 diagnostics.report(lowering.context, diagnostics.error(after, "this file says package {id}, but the package's others say {pkg.id}", ""));
             }
             pkg.id = id;
-            if full != id { pkg.version = full.substring(id.len() + 1, full.len()); }
+            if full != id { pkg.version = full.tail(id.len() + 1); }
             return;
         }
         if kind == NodeKind.include-decl {
@@ -1517,7 +1503,7 @@ module lower {
                 let named = tokens(included).filter({ token -> token.green.kind == TokenKind.id && !is-word(token, "as") });
                 if named.len() == 0 { continue; }
                 names.push(token-name(named[0]));
-                aliases.push(token-name(named[named.len() - 1]));
+                aliases.push(token-name(named.last()));
             }
             lowering.scope.requests.push({ spec: string-text-at(lowering, syntax-node, 1), names: names, aliases: aliases, span: from, });
             return;
@@ -1630,7 +1616,7 @@ module lower {
             let (cname, _) = declared-name(lowering, syntax-node, "const");
             let typed = has(syntax-node, ":");
             let ty: option<Type> = if typed && parts.len() > 1 { some(parse-type(lowering, parts[0])) } else { none };
-            let value = if parts.len() > 0 { expr(lowering, parts[parts.len() - 1]) } else { node(ExprKind.unit, nowhere()) };
+            let value = if parts.len() > 0 { expr(lowering, parts.last()) } else { node(ExprKind.unit, nowhere()) };
             out.push(Decl.const-decl({ span: decl-span, scope: lowering.scope, name: cname, ty: ty, value: value, }));
             return;
         }
@@ -1901,8 +1887,7 @@ module lower {
             }
             match widget-named(node, base) {
                 some(found) => {
-                    let further: list<string> = [];
-                    for inherited in seen { further.push(inherited); }
+                    let further: list<string> = seen.copy();
                     further.push(wname);
                     widget-fields(lowering, found, base, further, out);
                 }
@@ -2022,7 +2007,7 @@ module lower {
                 let callback = is-callback(ty);
                 if callback && !declared-on { view-error(lowering, at, "{written} is a callback (a func's type): declare it on.{written}: func(…);"); }
                 if !callback && declared-on { view-error(lowering, at, "{shown} is a callback: give it a func's type (on.pick: func(string);)"); }
-                if !declared-on && written.starts-with("on-") { view-error(lowering, at, "{written}: a callback is on.{written.substring(3, written.len())}"); }
+                if !declared-on && written.starts-with("on-") { view-error(lowering, at, "{written}: a callback is on.{written.tail(3)}"); }
                 let value = if parts.len() > 1 {
                     expr(lowering, parts[1])
                 } else if callback {
@@ -2081,11 +2066,11 @@ module lower {
                         // (on.name: a handler, or another view's callback)
                         let event = own.len() > 1 && is-word(own[0], "on") && is-word(own[1], ".");
                         let ids = own.filter({ token -> token.green.kind == TokenKind.id });
-                        let named = ids.slice(if style || event { 1 } else { 0 }, ids.len());
+                        let named = ids.tail(if style || event { 1 } else { 0 });
                         // (a style's name its segments, as the vocabulary writes it: pad.x)
                         let aname = if named.len() == 0 { "" } else if style { named.map({ token -> token-name(token) }).join(".") } else { token-name(named[0]) };
                         let at = if named.len() > 0 { token-span(lowering, named[0]) } else { nowhere() };
-                        if !style && !event && aname.starts-with("on-") { view-error(lowering, at, "{aname}: a handler is on.{aname.substring(3, aname.len())}"); }
+                        if !style && !event && aname.starts-with("on-") { view-error(lowering, at, "{aname}: a handler is on.{aname.tail(3)}"); }
                         element.attributes.push({ name: aname, style: style, event: event, value: expr-of(lowering, first-node(child)), span: at, });
                     }
                     none => {}
@@ -2192,7 +2177,7 @@ module lower {
             }
         }
         let own = ["view-owner", "view-tree", "view-mounted",];
-        for name in own { names.push(name); }
+        names.extend(own);
         types.push(Type.named(intern("reactive.Owner")));
         types.push(Type.num("u32"));
         types.push(Type.named(intern("view-nodes.Mounted")));
@@ -2282,8 +2267,7 @@ module lower {
         let package-own = { name: string, params: list<string>, param-types: list<Type>, result: Type, body: list<Stmt> ->
             out.push(Decl.func-decl(build.func(own-scope, named-at, name, params, param-types, result, body)));
         };
-        let building: list<Stmt> = [];
-        for statement in first { building.push(statement); }
+        let building: list<Stmt> = first.copy();
         building.push(build.set-field(self(), "view-owner", build.module-call("reactive", "new-owner", [])));
         building.push(build.set-field(build.field(self(), "view-mounted"), "on", build.truth(true)));
         building.push(build.run(build.module-call("reactive", "within", [build.field(self(), "view-owner"), build.closure(inside),])));
@@ -3416,7 +3400,7 @@ module regexp {
             if reader.at >= reader.codes.len() { break; }
             let code = reader.codes[reader.at];
             if code < 48 || code > 57 { break; }
-            value = (if value < 0 { 0 } else { value }) * 10 + code - 48;
+            value = number.max(value, 0) * 10 + code - 48;
             if value > 100000 { value = 100000; }
             reader.at += 1;
         }
@@ -3523,7 +3507,7 @@ module regexp {
                 reader.at += 1;
                 match class-escape(following) {
                     some(set) => {
-                        for range in set { ranges.push(range); }
+                        ranges.extend(set);
                         continue;
                     }
                     none => {}
@@ -3668,8 +3652,8 @@ module regexp {
         let out: list<s64> = [];
         for pair in pairs {
             let (low, high) = pair;
-            if out.len() > 0 && low <= out[out.len() - 1] + 1 {
-                if high > out[out.len() - 1] { out[out.len() - 1] = high; }
+            if out.len() > 0 && low <= out.last() + 1 {
+                if high > out.last() { out[out.len() - 1] = high; }
             } else {
                 out.push(low);
                 out.push(high);
@@ -3711,14 +3695,14 @@ module regexp {
             out.push(low);
             out.push(high);
             // the letters in it, the other case
-            let upper-low = if low > 65 { low } else { 65 };
-            let upper-high = if high < 90 { high } else { 90 };
+            let upper-low = number.max(low, 65);
+            let upper-high = number.min(high, 90);
             if upper-low <= upper-high {
                 out.push(upper-low + 32);
                 out.push(upper-high + 32);
             }
-            let lower-low = if low > 97 { low } else { 97 };
-            let lower-high = if high < 122 { high } else { 122 };
+            let lower-low = number.max(low, 97);
+            let lower-high = number.min(high, 122);
             if lower-low <= lower-high {
                 out.push(lower-low - 32);
                 out.push(lower-high - 32);

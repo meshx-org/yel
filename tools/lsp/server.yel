@@ -202,7 +202,7 @@ module server {
                 some(changes) => {
                     if changes.len() > 0 {
                         let text = json.string-value(
-                            json.member(changes[changes.len() - 1], "text")
+                            json.member(changes.last(), "text")
                         ).unwrap-or("");
                         server.documents.set(uri, text);
                         check.soon(server);

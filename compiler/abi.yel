@@ -49,13 +49,13 @@ module gen {
             // a fixed-length list: its items' flat values, one after another
             fixed-list(fixed) => {
                 let out: list<string> = [];
-                for index in 0..fixed.len { for flat in flat-types(generator, fixed.item) { out.push(flat); } }
+                for index in 0..fixed.len { out.extend(flat-types(generator, fixed.item)); }
                 out
             }
             unit-type => [],
             tuple-type(xs) => {
                 let out: list<string> = [];
-                for member in xs { for flat in flat-types(generator, member) { out.push(flat); } }
+                for member in xs { out.extend(flat-types(generator, member)); }
                 out
             }
             option-type(optional) => variant-flat(generator, [optional,]),
@@ -68,7 +68,7 @@ module gen {
             union-type(xs) => set-flat(generator, given),
             anon-record(anonymous) => {
                 let out: list<string> = [];
-                for member in anonymous.types { for flat in flat-types(generator, member) { out.push(flat); } }
+                for member in anonymous.types { out.extend(flat-types(generator, member)); }
                 out
             }
             named(name) => {
@@ -76,9 +76,7 @@ module gen {
                 if kind == "record" {
                     let out: list<string> = [];
                     for field in wit-field-types(generator, name) {
-                        for flat in flat-types(generator, field) {
-                            out.push(flat);
-                        }
+                        out.extend(flat-types(generator, field));
                     }
                     out
                 } else if kind == "flags" || kind == "enum" || kind == "handle" || kind == "owned" {
@@ -498,12 +496,12 @@ module gen {
     // the flat core types of params of types pts, one after another
     params-flat: func(generator: Gen, pts: list<Type>) -> list<string> {
         let out: list<string> = [];
-        for param in pts { for flat in flat-types(generator, param) { out.push(flat); } }
+        for param in pts { out.extend(flat-types(generator, param)); }
         out
     }
 
     // an exported func's name in its module's interface: its last part, as written
-    export-name: func(name: string) -> string { name.substring(name.len() - base-name(name).len(), name.len()) }
+    export-name: func(name: string) -> string { name.tail(name.len() - base-name(name).len()) }
 
     // ---- exported resources
 
@@ -1157,7 +1155,7 @@ module gen {
             _ => {}
         }
         let negative = key.starts-with("-");
-        let digits = if negative { key.substring(1, key.len()) } else { key };
+        let digits = if negative { key.tail(1) } else { key };
         let value: u64 = 0;
         for index in 0..digits.len() { value = value * 10 + ((digits.byte-at(index) - 48) as u64); }
         const(Constant.int(if negative { 0 - value } else { value }), base)
@@ -1401,7 +1399,7 @@ module gen {
         out.push("__attribute__((import_module(\"{c-escape(module)}\"), import_name(\"{c-escape(name)}\")))");
         out.push("extern {ret} {c-name}({ps});");
         if !wasm-only {
-            out.push("#elif defined(YN_{native.substring(3, native.len())})");
+            out.push("#elif defined(YN_{native.tail(3)})");
             out.push("#define {c-name} {native}");
             out.push("#else");
             out.push("#error \"{c-escape(module)}#{c-escape(name)}: no native implementation (runtime/wasi-native.h): build it as a component\"");
@@ -1515,7 +1513,7 @@ module gen {
         let name = declaration.wit-name;
         let bracket = name.find-byte(93).unwrap-or(-1);
         let kind = if bracket > 0 { name.substring(1, bracket) } else { "" };
-        let rest = name.substring(bracket + 1, name.len()).replace(".", "-");
+        let rest = name.tail(bracket + 1).replace(".", "-");
         let func = if kind == "constructor" { rest + "-new" } else if kind == "resource-drop" { rest + "-drop" } else { rest };
         let key = "yel:std/{module}.{func}";
         if generator.funcs.has(key) { key } else { "" }
@@ -1549,7 +1547,7 @@ module gen {
         for index in 0..count { given.push(local(helper-local(native, pts[index], "a{index}", true), pts[index])); }
         if host != "" {
             let step = generator.funcs[host].c-name;
-            native.body.push(return-stmt(call(host, "s" + step.substring(1, step.len()), given, future, fx().call)));
+            native.body.push(return-stmt(call(host, "s" + step.tail(1), given, future, fx().call)));
         } else {
             generator.helper-protos.push("#if !defined(__wasm__) && !defined(YN_{mangled})");
             generator.helper-protos.push("#error \"{c-escape(declaration.wit-module)}#{c-escape(declaration.wit-name)}: no native implementation (runtime/wasi-native.h): build it as a component\"");
@@ -1653,7 +1651,7 @@ module gen {
         else { for index in 0..pflat.len() { parameters.push(helper-local(exported, core-type(pflat[index]), "p{index}", true)); } }
         let out = exported.body;
         out.push(runtime-call(ready(generator), [], Type.unit-type));
-        for statement in globals-start(generator) { out.push(statement); }
+        out.extend(globals-start(generator));
         let args = lift-export-args(generator, exported, iface, fname, pts, pflat, by-memory, parameters);
         let key = if generator.funcs.has(function.name) { function.name } else { "u_" + mangled };
         let called = call(key, "u_" + mangled, args, rt, fx().call);
@@ -1748,7 +1746,7 @@ module gen {
         if by-memory { parameters.push(helper-local(exported, usize, "p0", true)); }
         else { for index in 0..pflat.len() { parameters.push(helper-local(exported, core-type(pflat[index]), "p{index}", true)); } }
         exported.body.push(runtime-call(ready(generator), [], Type.unit-type));
-        for statement in globals-start(generator) { exported.body.push(statement); }
+        exported.body.extend(globals-start(generator));
         let args = lift-export-args(generator, exported, iface, fname, pts, pflat, by-memory, parameters);
         let started = helper-local(exported, root-type, "root", false);
         let key = if generator.funcs.has(function.name) { function.name } else { "u_" + mangled };
@@ -1764,7 +1762,7 @@ module gen {
         let waitable = helper-local(cb, s32, "waitable", true);
         let code = helper-local(cb, s32, "code", true);
         cb.body.push(runtime-call(ready(generator), [], Type.unit-type));
-        for statement in globals-start(generator) { cb.body.push(statement); }
+        cb.body.extend(globals-start(generator));
         let woken = runtime-call("y_async_host_event", [convert(u32, local(event, s32)), convert(u32, local(waitable, s32)), convert(u32, local(code, s32)),], root-type);
         let runner-again = func-ref("yel:std/async.run-ready-of", run, run, address);
         cb.body.push(return-stmt(runtime-call("y_export_drive", [woken, runner-again,], s32)));

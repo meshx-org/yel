@@ -262,7 +262,7 @@ module semtype {
 
     keys-or: func(left: list<string>, right: list<string>) -> list<string> {
         let out: list<string> = [];
-        for key in left { out.push(key); }
+        out.extend(left);
         for key in right {
             if !contains(left, key) { out.push(key); }
         }
@@ -367,7 +367,7 @@ module semtype {
     // a decimal one less, exactly (as text: no width wraps it): "0" is "-1", "-5" is "-6"
     decimal-before: func(key: string) -> string {
         if key == "0" { return "-1"; }
-        if key.len() > 0 && key.byte-at(0) == 45 { return "-" + decimal-after(key.substring(1, key.len())); }
+        if key.len() > 0 && key.byte-at(0) == 45 { return "-" + decimal-after(key.tail(1)); }
         let digits: list<s64> = [];
         for index in 0..key.len() { digits.push(key.byte-at(index) - 48); }
         let index = digits.len() - 1;
@@ -419,8 +419,8 @@ module semtype {
         let bn = right.len() > 0 && right.byte-at(0) == 45;
         if an && !bn { return -1; }
         if bn && !an { return 1; }
-        let left-digits = if an { left.substring(1, left.len()) } else { left };
-        let right-digits = if bn { right.substring(1, right.len()) } else { right };
+        let left-digits = if an { left.tail(1) } else { left };
+        let right-digits = if bn { right.tail(1) } else { right };
         let order = 0;
         if left-digits.len() != right-digits.len() { order = if left-digits.len() < right-digits.len() { -1 } else { 1 }; }
         else {
@@ -460,9 +460,9 @@ module semtype {
         if same-ranges(integers.ranges, all) { return "_"; }
         if integers.kind == "u64" || integers.kind == "char" { return value-text(integers.kind, integers.ranges[0].lo); }
         for interval in integers.ranges {
-            if interval.hi >= 0 { return value-text(integers.kind, if interval.lo > 0 { interval.lo } else { 0 }); }
+            if interval.hi >= 0 { return value-text(integers.kind, number.max(interval.lo, 0)); }
         }
-        value-text(integers.kind, integers.ranges[integers.ranges.len() - 1].hi)
+        value-text(integers.kind, integers.ranges.last().hi)
     }
 
     same-ranges: func(left: list<Interval>, right: list<Interval>) -> bool {
@@ -519,7 +519,7 @@ module semtype {
         let out: list<Interval> = [];
         for interval in all {
             if out.len() > 0 {
-                let last = out[out.len() - 1];
+                let last = out.last();
                 // touching or overlapping: one range (the last's hi at the top meets anything)
                 if last.hi == 9223372036854775807 as s64 || interval.lo <= last.hi + 1 {
                     if interval.hi > last.hi { out[out.len() - 1] = { lo: last.lo, hi: interval.hi, }; }
@@ -535,8 +535,8 @@ module semtype {
         let out: list<Interval> = [];
         for left-interval in left {
             for right-interval in right {
-                let lo = if left-interval.lo > right-interval.lo { left-interval.lo } else { right-interval.lo };
-                let hi = if left-interval.hi < right-interval.hi { left-interval.hi } else { right-interval.hi };
+                let lo = number.max(left-interval.lo, right-interval.lo);
+                let hi = number.min(left-interval.hi, right-interval.hi);
                 if lo <= hi { out.push({ lo: lo, hi: hi, }); }
             }
         }
@@ -571,7 +571,7 @@ module semtype {
             strings: vs-union(left.strings, right.strings),
             opaque: vs-union(left.opaque, right.opaque),
             refs: keys-or(left.refs, right.refs),
-            products: concat-conjs(left.products, right.products),
+            products: left.products.concat(right.products),
         }
     }
 
@@ -582,7 +582,7 @@ module semtype {
         let products: list<Conj> = [];
         for left-product in left.products {
             for right-product in right.products {
-                products.push({ pos: atoms-and(left-product.pos, right-product.pos), neg: atoms-and(left-product.neg, right-product.neg), });
+                products.push({ pos: left-product.pos.concat(right-product.pos), neg: left-product.neg.concat(right-product.neg), });
             }
         }
         // the products of a declared type the other side holds whole
@@ -616,8 +616,8 @@ module semtype {
         for right-product in right.products {
             let next: list<Conj> = [];
             for remaining in rest {
-                for positive in right-product.pos { next.push({ pos: remaining.pos, neg: atoms-and(remaining.neg, [positive,]), }); }
-                for negative in right-product.neg { next.push({ pos: atoms-and(remaining.pos, [negative,]), neg: remaining.neg, }); }
+                for positive in right-product.pos { next.push({ pos: remaining.pos, neg: remaining.neg.concat([positive,]), }); }
+                for negative in right-product.neg { next.push({ pos: remaining.pos.concat([negative,]), neg: remaining.neg, }); }
             }
             rest = inhabited-conjs(symbols, next);
         }
@@ -636,10 +636,10 @@ module semtype {
     // a, its declared types the other side looks inside of (and does not hold whole) opened
     opened: func(symbols: Symbols, given: SemType, other: SemType) -> SemType {
         let refs: list<string> = [];
-        let products = concat-conjs(given.products, []);
+        let products = given.products.copy();
         for reference in given.refs {
             if !contains(other.refs, reference) && mentions(other.products, reference) {
-                for conjunction in open-ref(symbols, reference) { products.push(conjunction); }
+                products.extend(open-ref(symbols, reference));
             } else {
                 refs.push(reference);
             }
@@ -674,20 +674,6 @@ module semtype {
             }
         }
         false
-    }
-
-    atoms-and: func(left: list<Atom>, right: list<Atom>) -> list<Atom> {
-        let out: list<Atom> = [];
-        for item in left { out.push(item); }
-        for item in right { out.push(item); }
-        out
-    }
-
-    concat-conjs: func(left: list<Conj>, right: list<Conj>) -> list<Conj> {
-        let out: list<Conj> = [];
-        for item in left { out.push(item); }
-        for item in right { out.push(item); }
-        out
     }
 
     inhabited-conjs: func(symbols: Symbols, xs: list<Conj>) -> list<Conj> {
@@ -777,7 +763,7 @@ module semtype {
         if conjunction.pos.len() == 0 { return some("_"); }
         let first = conjunction.pos[0];
         let fields: list<SemType> = [];
-        for field in first.fields { fields.push(field); }
+        fields.extend(first.fields);
         for position in 1..conjunction.pos.len() {
             let positive = conjunction.pos[position];
             if positive.tag != first.tag { return none; }
@@ -794,10 +780,7 @@ module semtype {
             some(found) => {
                 let shown: list<string> = [];
                 for field in found {
-                    match sample(symbols, field) {
-                        some(found) => shown.push(found),
-                        none => shown.push("_"),
-                    }
+                    shown.push(sample(symbols, field).unwrap-or("_"));
                 }
                 some(show-product(symbols, first, shown))
             }
@@ -846,7 +829,7 @@ module semtype {
             return "\{ " + parts.join(", ") + " \}";
         }
         let name = if given.owner != "" {
-            given.tag.substring(given.owner.len() + 1, given.tag.len())
+            given.tag.tail(given.owner.len() + 1)
         } else {
             given.tag
         };

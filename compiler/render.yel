@@ -16,7 +16,7 @@ resource Render {
     slots: s64,
     framed: bool,
     loops: list<s64>,
-    used-labels: map<string, bool>,
+    used-labels: set<string>,
 }
 
 module gen {
@@ -71,14 +71,14 @@ module gen {
                 // a func value: its C function, given its environment first
                 let callee = operand-c(rendering, called.callee);
                 let env = [callee + ".env",];
-                for argument in args { env.push(argument); }
+                env.extend(args);
                 "{callee}.fn({env.join(", ")})"
             }
             call(called) => {
                 let args: list<string> = [];
                 for argument in called.args {
                     match argument.kind {
-                        type-arg(arg) => { for part in type-arg-c(generator, called.c-name, args.len(), arg) { args.push(part); } }
+                        type-arg(arg) => { args.extend(type-arg-c(generator, called.c-name, args.len(), arg)); }
                         _ => args.push(top-expr(rendering, argument)),
                     }
                 }
@@ -318,14 +318,14 @@ module gen {
             break(label) => {
                 if label < 0 || innermost(rendering, label) { line(rendering, "break;"); }
                 else {
-                    rendering.used-labels.set("{label}_b", true);
+                    rendering.used-labels.add("{label}_b");
                     line(rendering, "goto yl{label}_b;");
                 }
             }
             continue(label) => {
                 if label < 0 || innermost(rendering, label) { line(rendering, "continue;"); }
                 else {
-                    rendering.used-labels.set("{label}_c", true);
+                    rendering.used-labels.add("{label}_c");
                     line(rendering, "goto yl{label}_c;");
                 }
             }
@@ -379,7 +379,7 @@ module gen {
 
     // whether label is the innermost loop's
     innermost: func(rendering: Render, label: s64) -> bool {
-        rendering.loops.len() > 0 && rendering.loops[rendering.loops.len() - 1] == label
+        rendering.loops.len() > 0 && rendering.loops.last() == label
     }
 
     // ================================================================ a func
@@ -392,7 +392,7 @@ module gen {
     render-async: func(rendering: Render, function: IrFunc, out: list<string>) {
         let generator = rendering.g;
         // named by its step's C name (a generic func's instances each their own)
-        let frame-name = "Q" + function.c-name.substring(1, function.c-name.len());
+        let frame-name = "Q" + function.c-name.tail(1);
         // its locals: fields of the frame (the frame is traced: no slots)
         for local in 0..function.locals.len() {
             rendering.names.push(local-c(function, local));
@@ -419,7 +419,7 @@ module gen {
         let params: list<string> = [];
         for position in 0..function.params.len() { params.push("{c-type(generator, function.locals[function.params[position]].ty)} a{position}"); }
         let ps = if params.len() == 0 { "void" } else { params.join(", ") };
-        let start = "static y_async *s{function.c-name.substring(1, function.c-name.len())}({ps})";
+        let start = "static y_async *s{function.c-name.tail(1)}({ps})";
         generator.protos.push(start + ";");
         out.push(start + c" {");
         // its parameters rooted while the frame is made: the caller hands them over (a yel func's
@@ -439,7 +439,7 @@ module gen {
         if held.len() > 0 { out.push("\ty_top = yf.prev;"); }
         out.push("\tfr->h.step = {function.c-name};");
         // (its name: what YEL_ASYNC_TRACE tells its tasks by, std's without its package)
-        let named = if function.key.starts-with("yel:std/") { function.key.substring(8, function.key.len()) } else { function.key };
+        let named = function.key.strip-prefix("yel:std/").unwrap-or(function.key);
         out.push("\tfr->h.name = \"{named}\";");
         if function.release { out.push("\tfr->h.release = y_async_release_by_step;"); }
         for position in 0..function.params.len() { out.push("\tfr->l{function.params[position]} = a{position};"); }
@@ -477,7 +477,7 @@ module gen {
             slots: 0,
             framed: false,
             loops: [],
-            used-labels: map.new(),
+            used-labels: set.new(),
         };
         // an async func: a frame, a start and a step (its own rendering)
         if function.async {
@@ -545,7 +545,7 @@ module gen {
         }
         render-stmts(rendering, function.body);
         // a body that gets to its end (a helper's: a trace, a lowering) pops its frame there too
-        let ends = function.body.len() > 0 && match function.body[function.body.len() - 1].kind {
+        let ends = function.body.len() > 0 && match function.body.last().kind {
             return(_) => true,
             halt => true,
             _ => false,
@@ -573,7 +573,7 @@ module gen {
         for line in lines {
             let len = line.len();
             if len > 0 && line.byte-at(0) == 125 { depth -= 1; }
-            for step in tabs.len()..depth + 1 { tabs.push(tabs[tabs.len() - 1] + from-byte(9)); }
+            for step in tabs.len()..depth + 1 { tabs.push(tabs.last() + from-byte(9)); }
             out.push(tabs[depth - 1] + line);
             if len > 0 && line.byte-at(len - 1) == 123 { depth += 1; }
         }

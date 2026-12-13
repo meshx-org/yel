@@ -152,7 +152,8 @@ record TypeName { name: string, span: Span, scope: Scope, }
 // literal (literal:kind:where: ty its type, text its value as the checker has it)
 record NameUse { span: Span, key: string, local: option<Mark>, ty: Type, text: string, }
 
-from "std:filesystem" include types, preopens;
+from "std:filesystem" include types;
+from "std:fs" include fs, paths;
 from "std:cli" include exit;
 
 // the most errors kept: at it, the compiler shows them and stops
@@ -175,7 +176,7 @@ module diagnostics {
         let parts = at.split(":");
         if parts.len() >= 3 {
             let line = number(parts[parts.len() - 2]);
-            let col = number(parts[parts.len() - 1]);
+            let col = number(parts.last());
             if line > 0 && col > 0 {
                 // a place in a file by its path: the source that is, where the program read it
                 let file = parts.slice(0, parts.len() - 2).join(":");
@@ -203,25 +204,22 @@ module diagnostics {
 
     help: func(diagnostic: Diagnostic, text: string) { diagnostic.helps.push(text); }
 
-    // the diagnostic, written to stderr; the compiler stops
-    // ---- files, through std:filesystem (WASI's: a component's host, natively std's own), each
+    // ---- files, through std:fs (std:filesystem's: a component's host, natively std's own), each
     // path in the working directory (the first preopen); where one cannot be read or written, the
     // compiler stopped saying why
 
-    // the working directory: the first preopen (natively ".", as `wasmtime --dir .` gives it)
+    // the working directory: std:fs's, the first preopen (natively ".", as `wasmtime --dir .` gives
+    // it); the compiler stopped where none is given
     working-dir: func() -> types.descriptor {
-        let dirs = preopens.get-directories();
-        if dirs.len() == 0 {
-            fail("no working directory: run it with the working directory given (wasmtime --dir .)");
+        match fs.working-dir() {
+            some(dir) => dir,
+            none => fail("no working directory: run it with the working directory given (wasmtime --dir .)"),
         }
-        for index in 1..dirs.len() { dirs[index].0.drop(); }
-        dirs[0].0
     }
 
-    // no flags of these kinds
-    no-open-flags: func() -> types.open-flags {
-        types.open-flags.create & types.open-flags.directory
-    }
+    // the compiler stopped where no working directory is given: what a call of std:fs that failed,
+    // or answered false, asks first (std:fs tells it only as that error, or false)
+    need-working-dir: func() { working-dir().drop(); }
 
     // a file read into the program's sources: its index there (a span's source)
     read-source: async func(context: Context, path: string) -> s64 {
@@ -273,62 +271,24 @@ module diagnostics {
 
     // a file's bytes, as a string
     read-file: async func(path: string) -> result<string, types.error-code> {
-        let root = working-dir();
-        let opened = wait root.open-at(
-            types.path-flags.symlink-follow,
-            path,
-            no-open-flags(),
-            types.descriptor-flags.read,
-        );
-        root.drop();
-        match opened {
-            ok(file) => {
-                let (bytes, reading) = file.read-via-stream(0);
-                let out = buffer.buffer(65536);
-                loop {
-                    let chunk = wait streams.read-some(bytes, 65536);
-                    if chunk.len() == 0 { break; }
-                    out.push-bytes(chunk);
-                }
-                let ended = wait reading;
-                file.drop();
-                match ended {
-                    ok(_) => ok(out.to-string()),
-                    err(error) => err(error),
-                }
-            }
-            err(error) => err(error),
-        }
+        let read = wait fs.read-text(path);
+        if read.is-err() { need-working-dir(); }
+        read
     }
 
     // a file written (made, or emptied first)
     write-output: async func(path: string, content: string) {
-        let root = working-dir();
-        let opened = wait root.open-at(
-            types.path-flags.symlink-follow,
-            path,
-            types.open-flags.create | types.open-flags.truncate,
-            types.descriptor-flags.write,
-        );
-        root.drop();
-        match opened {
-            ok(file) => {
-                let (bytes, out): tuple<stream<u8>, writer<u8>> = streams.stream-pair(65536);
-                let writing = file.write-via-stream(bytes, 0);
-                wait streams.write-all(out, content.bytes());
-                streams.close(out);
-                let ended = wait writing;
-                file.drop();
-                match ended {
-                    ok(_) => {}
-                    err(error) => fail("cannot write {path}: {error}"),
-                }
+        match wait fs.write-text(path, content) {
+            ok(_) => {}
+            err(error) => {
+                need-working-dir();
+                fail("cannot write {path}: {error}")
             }
-            err(error) => fail("cannot write {path}: {error}"),
         }
     }
 
-    // a file, or a directory and everything in it, removed (nothing there: nothing done)
+    // a file, or a directory and everything in it, removed (nothing there: nothing done; what
+    // cannot be removed is left, and the rest removed: not std:fs's remove-all, which stops there)
     remove-all: async func(path: string) {
         if wait is-dir(path) {
             for name in wait entries(path) { wait remove-all(path + "/" + name); }
@@ -344,34 +304,10 @@ module diagnostics {
 
     // a directory's entries, sorted (so what is made of them does not depend on the system)
     entries: async func(dir: string) -> list<string> {
-        let root = working-dir();
-        let opened = wait root.open-at(
-            types.path-flags.symlink-follow,
-            dir,
-            types.open-flags.directory,
-            types.descriptor-flags.read,
-        );
-        root.drop();
-        match opened {
-            ok(found) => {
-                let (listed, reading) = found.read-directory();
-                let names: list<string> = [];
-                loop {
-                    match wait streams.read(listed) {
-                        some(entry) => names.push(entry.name),
-                        none => { break; }
-                    }
-                }
-                let ended = wait reading;
-                found.drop();
-                match ended {
-                    ok(_) => {}
-                    err(error) => fail("cannot read the directory {dir}: {error}"),
-                }
-                names.sort({ one, other -> text.compare(one, other) < 0 });
-                names
-            }
+        match wait fs.entries(dir) {
+            ok(names) => names,
             err(error) => {
+                need-working-dir();
                 fail("cannot read the directory {dir}: {error}")
             }
         }
@@ -379,24 +315,16 @@ module diagnostics {
 
     // whether something is at path
     exists: async func(path: string) -> bool {
-        let root = working-dir();
-        let found = wait root.stat-at(types.path-flags.symlink-follow, path);
-        root.drop();
-        match found {
-            ok(_) => true,
-            err(_) => false,
-        }
+        let found = wait fs.exists(path);
+        if !found { need-working-dir(); }
+        found
     }
 
     // whether a path names a directory
     is-dir: async func(path: string) -> bool {
-        let root = working-dir();
-        let found = wait root.stat-at(types.path-flags.symlink-follow, path);
-        root.drop();
-        match found {
-            ok(stat) => stat.type == types.descriptor-type.directory,
-            err(_) => false,
-        }
+        let found = wait fs.is-dir(path);
+        if !found { need-working-dir(); }
+        found
     }
 
     // a directory's entries as the program's sources see them: the disk's (none where it is no
@@ -406,8 +334,8 @@ module diagnostics {
         let names: list<string> = if wait is-dir(at) { wait entries(at) } else { [] };
         let added = false;
         for path in context.overlays.keys() {
-            if packages.dir-name(path) == at {
-                let name = path.substring(at.len() + 1, path.len());
+            if paths.dir-name(path) == at {
+                let name = path.tail(at.len() + 1);
                 if !names.contains(name) {
                     names.push(name);
                     added = true;
@@ -428,7 +356,8 @@ module diagnostics {
         wait is-dir(at)
     }
 
-    // a directory made, with its parents (nothing where they are there)
+    // a directory made, with its parents (nothing where they are there; not std:fs's make-dirs,
+    // whose error does not tell which of them it was making)
     make-dirs: async func(dir: string) {
         let root = working-dir();
         let parts = dir.split("/");
@@ -510,7 +439,7 @@ module diagnostics {
     // many where there is more than one; the compiler stops
     stop: func(context: Context, summary: string) -> never {
         let sources = context.sources;
-        let shown = context.errors.slice(0, context.errors.len());
+        let shown = context.errors.copy();
         shown.sort({ one, other -> before(sources, one, other) });
         let color = stderr-color();
         for index in 0..shown.len() {
@@ -564,10 +493,7 @@ module diagnostics {
 
     // the index of the source read from path (-1 for none)
     source-at: func(sources: list<Source>, path: string) -> s64 {
-        for index in 0..sources.len() {
-            if sources[index].path == path { return index; }
-        }
-        -1
+        sources.find-index({ source -> source.path == path })
     }
 
     // a name like n among candidates (a likely typo of one: a few edits away), or ""
@@ -611,7 +537,7 @@ module diagnostics {
             if !contains-line(shown, label.span.line) { shown.push(label.span.line); }
         }
         sort-lines(shown);
-        let width = "{shown[shown.len() - 1]}".len();
+        let width = "{shown.last()}".len();
         let pad = " ".repeat(width);
         // the file: the primary span's source, else (error-at's) the one at the diagnostic's path
         let source = if first.span.source >= 0 {

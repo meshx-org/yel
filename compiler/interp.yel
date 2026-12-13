@@ -503,7 +503,7 @@ module interp {
             contexts: map.new(),
             given: map.new(),
         };
-        for one in arguments { run.arguments.push(one); }
+        run.arguments.extend(arguments);
         for declaration in decls {
             match declaration {
                 func-decl(function-declaration) => {
@@ -609,8 +609,7 @@ module interp {
     // a binding's slot in the frame: numbered the first time it is bound, in its func's numbering
     @(private) slot: func(run: Interp, mark: Mark) -> s64 {
         if mark.slot >= 0 { return mark.slot; }
-        if !run.slots.has(run.cells.family) { run.slots.set(run.cells.family, []); }
-        let marks = run.slots.at(run.cells.family);
+        let marks = run.slots.get-or-add(run.cells.family, { -> [] });
         mark.slot = marks.len();
         marks.push(mark);
         mark.slot
@@ -863,7 +862,7 @@ module interp {
             call(call) => (call.name, call.args),
             method(method) => {
                 let all = [method.target,];
-                for argument in method.args { all.push(argument); }
+                all.extend(method.args);
                 (method.name, all)
             }
             _ => { return none; }
@@ -991,12 +990,12 @@ module interp {
             call(call) => call.args,
             method(method) => {
                 let all = [method.target,];
-                for argument in method.args { all.push(argument); }
+                all.extend(method.args);
                 all
             }
             apply(apply) => {
                 let all = [apply.callee,];
-                for argument in apply.args { all.push(argument); }
+                all.extend(apply.args);
                 all
             }
             field(field) => [field.target,],
@@ -1363,7 +1362,7 @@ module interp {
             method(method) => {
                 if is-type-name(run, method.target) { return Code.tree(expression); }
                 let args = [method.target,];
-                for argument in method.args { args.push(argument); }
+                args.extend(method.args);
                 call-code(run, expression, method.name, args)
             }
             field(field) => if is-type-name(run, field.target) { Code.tree(expression) } else { Code.field({ target: code(run, field.target), field: field, index: 0, }) },
@@ -1371,10 +1370,7 @@ module interp {
             if-else(branching) => Code.branch({
                 condition: code(run, branching.cond),
                 then: statements-code(run, branching.then),
-                otherwise: match branching.otherwise {
-                    some(block) => some(statements-code(run, block)),
-                    none => none,
-                },
+                otherwise: branching.otherwise.map({ block -> statements-code(run, block) }),
             }),
             block(block) => Code.block(statements-code(run, block)),
             widen(widened) => code(run, widened.value),
@@ -1962,7 +1958,7 @@ module interp {
             method(method) => {
                 if is-type-name(run, method.target) { return refused(assembly); }
                 let args = [method.target,];
-                for argument in method.args { args.push(argument); }
+                args.extend(method.args);
                 call-into(run, assembly, method.name, args, kind, into)
             }
             interp(parts) => interpolation-into(run, assembly, parts, kind, into),
@@ -2374,10 +2370,7 @@ module interp {
                     _ => false,
                 };
                 if fused {
-                    let kind = match held-type(written.left.ty) {
-                        some(found) => found,
-                        none => register-kind.unit,
-                    };
+                    let kind = held-type(written.left.ty).unwrap-or(register-kind.unit);
                     let signed = held-signed(kind);
                     let less = if signed { opcode.jump-less-signed } else { opcode.jump-less-unsigned };
                     let not-less = if signed { opcode.jump-not-less-signed } else { opcode.jump-not-less-unsigned };
@@ -2574,10 +2567,7 @@ module interp {
             }
         };
         let mark = iteration.mark;
-        let kind = match held-type(mark.ty) {
-            some(found) => found,
-            none => register-kind.unit,
-        };
+        let kind = held-type(mark.ty).unwrap-or(register-kind.unit);
         if mark.captured || !is-integer(kind) {
             assembly.failed = true;
             return;
@@ -2957,7 +2947,7 @@ module interp {
     @(private) advance: func(run: Interp, generator: Generator) -> option<Value> {
         loop {
             if generator.frames.len() == 0 { return none; }
-            let top = generator.frames[generator.frames.len() - 1];
+            let top = generator.frames.last();
             match top {
                 block(at) => {
                     if at.next >= at.block.stmts.len() {
@@ -3117,7 +3107,7 @@ module interp {
                 run.flow = Flow.normal;
                 loop {
                     if generator.frames.len() == 0 { break; }
-                    match generator.frames[generator.frames.len() - 1] {
+                    match generator.frames.last() {
                         block(_) => { let _ = generator.frames.pop(); }
                         _ => { break; }
                     }
@@ -3428,7 +3418,7 @@ module interp {
             method(method) => {
                 if is-type-name(run, method.target) { return made-case(run, expression, method.name, some(eval(run, method.args[0]))); }
                 let args = [method.target,];
-                for argument in method.args { args.push(argument); }
+                args.extend(method.args);
                 call-named(run, expression, method.name, args)
             }
             apply(apply) => {
@@ -3522,7 +3512,7 @@ module interp {
     // a frame's copy (a closure's, as it is made and each time it is called): the same cells
     @(private) copied-frame: func(frame: Frame) -> Frame {
         let cells: list<Cell> = [];
-        for one in frame.cells { cells.push(one); }
+        cells.extend(frame.cells);
         { cells: cells, family: frame.family, }
     }
 
@@ -3593,11 +3583,10 @@ module interp {
         if name == "~at" || name == "~set" || name == "~len" {
             let values = eval-all(run, args);
             if stopped(run) { return Value.unit; }
-            let rest: list<Value> = [];
-            for index in 1..values.len() { rest.push(values[index]); }
-            let short = name.substring(1, name.len());
+            let rest = values.tail(1);
+            let short = name.tail(1);
             let given = [values[0],];
-            for one in rest { given.push(one); }
+            given.extend(rest);
             return match list-native(short, given) {
                 some(value) => value,
                 none => stop("yelc run: {name} of what is no list"),
@@ -3733,10 +3722,7 @@ module interp {
             }
             none => -1,
         };
-        Value.case({ kind: "variant", type: type, name: name, index: index, payload: match payload {
-            some(value) => some(copied(value)),
-            none => none,
-        }, })
+        Value.case({ kind: "variant", type: type, name: name, index: index, payload: payload.map({ value -> copied(value) }), })
     }
 
     @(private) option: func(optional: option<Value>) -> Value {
@@ -4443,7 +4429,7 @@ module interp {
 
     // a range type's end, a key: a decimal, maybe negative
     @(private) range-end: func(key: string) -> s64 {
-        if key.starts-with("-") { return 0 - (integer-text(key.substring(1, key.len())) as s64); }
+        if key.starts-with("-") { return 0 - (integer-text(key.tail(1)) as s64); }
         integer-text(key) as s64
     }
 
@@ -4640,10 +4626,7 @@ module interp {
         }
         if key == "wasi:cli/exit.exit-with-code" { exit.exit-with-code(held-integer(arg(0)) as u8); }
         if key == "wasi:cli/environment.get-initial-cwd" {
-            return some(option(match environment.get-initial-cwd() {
-                some(dir) => some(Value.text(dir)),
-                none => none,
-            }));
+            return some(option(environment.get-initial-cwd().map({ dir -> Value.text(dir) })));
         }
         // (the system's own random numbers and clocks)
         if key == "wasi:random/random.get-random-bytes" { return some(byte-list(random.get-random-bytes(held-integer(arg(0)) as u64))); }
@@ -4672,11 +4655,11 @@ module interp {
             for one in run.arguments { items.push(Value.text(one)); }
             return some(Value.list({ items: items, fixed: false, version: 0, }));
         }
-        if key.starts-with("std:process/process.") { return process-native(key.substring(20, key.len()), args); }
-        if key.starts-with("yel:std/list.") { return list-native(key.substring(13, key.len()), args); }
-        if key.starts-with("yel:std/map.") { return map-native(key.substring(12, key.len()), args); }
-        if key.starts-with("yel:std/text.") { return text-native(key.substring(13, key.len()), args); }
-        if key.starts-with("yel:std/buffer.") { return buffer-native(key.substring(15, key.len()), args); }
+        if key.starts-with("std:process/process.") { return process-native(key.tail(20), args); }
+        if key.starts-with("yel:std/list.") { return list-native(key.tail(13), args); }
+        if key.starts-with("yel:std/map.") { return map-native(key.tail(12), args); }
+        if key.starts-with("yel:std/text.") { return text-native(key.tail(13), args); }
+        if key.starts-with("yel:std/buffer.") { return buffer-native(key.tail(15), args); }
         if key == "yel:std/format.f64-text" { return some(Value.text("{float-value(arg(0))}")); }
         if key == "yel:std/format.f32-text" { return some(Value.text("{float-value(arg(0)) as f32}")); }
         none

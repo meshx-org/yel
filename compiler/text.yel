@@ -211,7 +211,7 @@ base-name: func(key: string) -> string {
     let length = key.len();
     for index in 0..length {
         let byte = key.byte-at(length - 1 - index);
-        if byte == 46 || byte == 47 { return key.substring(length - index, length); }
+        if byte == 46 || byte == 47 { return key.tail(length - index); }
     }
     key
 }
