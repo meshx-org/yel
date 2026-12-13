@@ -443,7 +443,7 @@ components: func(t: Tests, sdk: string, stress: string, c3: build.generated) {
 
     // the view examples (examples/build.yel) built by yelc build, each one's WIT the resource a
     // view lowers to, its dispatch given what the event carries
-    let examples = shell(t, "view examples (yelc build)", "cd examples && rm -rf .yel-cache yel-out && ../$0 build -Dwasi-sdk=$1 > /dev/null || exit 1\nfor name in hello todo settings search; do\n\twit=$(ls -d .yel-cache/o/*/\"$name-wit\" 2>/dev/null | head -1)\n\t[ -f \"yel-out/$name.wasm\" ] && grep -q 'resource app' \"$wit/world.wit\" && grep -q 'dispatch: async func(handler-id: u32, payload: event-payload);' \"$wit/world.wit\" || \{ echo \"view example $name\"; exit 1; \}\ndone", [t.yelc, sdk,]);
+    let examples = shell(t, "view examples (yelc build)", "cd examples && rm -rf .yel-cache yel-out && ../$0 build -Dwasi-sdk=$1 > /dev/null || exit 1\nfor name in hello todo settings search shopping; do\n\twit=$(ls -d .yel-cache/o/*/\"$name-wit\" 2>/dev/null | head -1)\n\t[ -f \"yel-out/$name.wasm\" ] && grep -q 'resource app' \"$wit/world.wit\" && grep -q 'dispatch: async func(handler-id: u32, payload: event-payload);' \"$wit/world.wit\" || \{ echo \"view example $name\"; exit 1; \}\ndone", [t.yelc, sdk,]);
     steps.push(examples);
 
     if stress != "" {

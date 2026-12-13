@@ -1,6 +1,7 @@
 // The examples, as the shell's hosts take them: each a WASI 0.2 component (yel-out/<name>.wasm,
 // exporting its views' interfaces, importing yel:ui/dom from wit), its elements yel:widgets'
-// (widgets: generated from the host's tables by meshx-shell's scripts/generate-yel-widgets.mjs).
+// (widgets: meshx.yel generated from the host's tables by meshx-shell's
+// scripts/generate-yel-widgets.mjs, html.yel from the HTML standard by tools/html/generate.py).
 //
 //   yelc build                      every example (WASI_SDK, or -Dwasi-sdk=<dir>)
 //   yelc build todo                 one
@@ -10,7 +11,7 @@ from "std:build" include build;
 
 main: async func() {
     wait build.run({ b ->
-        for name in ["hello", "todo", "settings", "search",] {
+        for name in ["hello", "todo", "settings", "search", "shopping",] {
             let example = b.component(name, name);
             example.wit("wit");
             example.include(".");
