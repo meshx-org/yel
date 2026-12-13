@@ -133,8 +133,12 @@ wac). LLVM's `clang` and `opt` on `PATH` enable the bitcode backend's tests.
 
 ## Editor support
 
-[Zed](editors/zed/README.md), with Tree-sitter highlighting ([editors/tree-sitter-yel](editors/tree-sitter-yel))
-and the compiler's diagnostics, hovers and formatting through `yel-lsp` ([tools/lsp](tools/lsp)).
+Every editor gets the compiler's diagnostics, hovers, completion, rename and formatting through
+`yel-lsp` ([tools/lsp](tools/lsp)):
+
+- [Zed](editors/zed/README.md): Tree-sitter highlighting ([editors/tree-sitter-yel](editors/tree-sitter-yel))
+- [Neovim](editors/nvim/README.md): the same grammar, its queries in Neovim's capture names
+- [VS Code](editors/vscode/README.md): a TextMate grammar
 
 ## Documentation
 

@@ -1,0 +1,107 @@
+{
+	"name": "yel",
+	"displayName": "Yel",
+	"description": "yel2: highlighting (a TextMate grammar), the compiler's errors, formatting, definitions, references, hover, completion and rename (yel-lsp).",
+	"version": "0.1.0",
+	"publisher": "meshx",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/meshx-org/yel"
+	},
+	"engines": {
+		"vscode": "^1.82.0"
+	},
+	"categories": [
+		"Programming Languages",
+		"Formatters",
+		"Linters"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:yel"
+	],
+	"contributes": {
+		"languages": [
+			{
+				"id": "yel",
+				"aliases": [
+					"Yel",
+					"yel"
+				],
+				"extensions": [
+					".yel"
+				],
+				"configuration": "./language-configuration.json"
+			}
+		],
+		"grammars": [
+			{
+				"language": "yel",
+				"scopeName": "source.yel",
+				"path": "./syntaxes/yel.tmLanguage.json",
+				"embeddedLanguages": {
+					"meta.embedded.line.yel": "yel"
+				}
+			}
+		],
+		"configurationDefaults": {
+			"[yel]": {
+				"editor.tabSize": 4,
+				"editor.insertSpaces": true,
+				"editor.wordSeparators": "`~!@#$%^&*()=+[{]}\\|;:'\",.<>/?"
+			}
+		},
+		"configuration": {
+			"title": "Yel",
+			"properties": {
+				"yel.server.path": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "The `yel-lsp` binary. Empty: `yel-lsp` on the `PATH`, else the workspace folder's `build/yel-lsp`."
+				},
+				"yel.server.arguments": {
+					"type": [
+						"array",
+						"null"
+					],
+					"items": {
+						"type": "string"
+					},
+					"default": null,
+					"markdownDescription": "`yel-lsp`'s arguments: the runtime's `prelude.yel`. Unset: the workspace folder's `runtime/prelude.yel` where it has one (the yel2 repository), else none (`yel-lsp` finds its own: `YEL_HOME`'s, or the one beside its binary)."
+				},
+				"yel.trace.server": {
+					"type": "string",
+					"enum": [
+						"off",
+						"messages",
+						"verbose"
+					],
+					"default": "off",
+					"description": "Traces the messages between VS Code and yel-lsp (in the Yel output channel)."
+				}
+			}
+		},
+		"commands": [
+			{
+				"command": "yel.restartServer",
+				"title": "Restart Language Server",
+				"category": "Yel"
+			}
+		]
+	},
+	"scripts": {
+		"grammar": "node syntaxes/yel.tmLanguage.mjs",
+		"test": "node test/grammar.mjs",
+		"package": "vsce package"
+	},
+	"dependencies": {
+		"vscode-languageclient": "^9.0.1"
+	},
+	"devDependencies": {
+		"@vscode/vsce": "^3.2.0",
+		"vscode-oniguruma": "^2.0.1",
+		"vscode-textmate": "^9.1.0"
+	}
+}

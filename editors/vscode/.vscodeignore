@@ -1,0 +1,5 @@
+node_modules/.bin/**
+syntaxes/*.mjs
+test/**
+*.vsix
+.gitignore
