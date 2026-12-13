@@ -17,13 +17,7 @@ CC=${CC:-cc}
 
 # yel-lsp
 if [ "${1:-}" != grammar ]; then
-	cd "$root"
-	LIBS="build/yel.o build/libuv.a -lm -lpthread"
-	if [ "$(uname -s)" = Linux ]; then LIBS="$LIBS -ldl -lrt"; fi
-	"$YELC" tools/lsp build/yel-lsp.c
-	$CC -O2 -Iruntime -Iruntime/libuv/include -c -o build/yel.o runtime/yel.c
-	$CC -O2 -Iruntime -Iruntime/libuv/include -o build/yel-lsp build/yel-lsp.c $LIBS
-	echo "built build/yel-lsp"
+	YELC="$YELC" CC="$CC" "$root/tools/lsp/build.sh"
 fi
 
 # the grammar, generated
