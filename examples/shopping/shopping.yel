@@ -1,0 +1,133 @@
+// A shopping list as a page of HTML: yel:widgets' html, the standard's own elements and
+// attributes (generated from it by tools/html/generate.py), not the host's widgets. A form with an
+// input (Enter or the button adds what it holds), a list whose rows are kept by their item, each
+// with a checkbox and a remove button, and a meter of how much is bought. Each attribute is typed
+// as the standard has it: input's type one of its kinds, maxlength an integer, the meter's value a
+// floating-point number; and ul holds only li (what the standard says it holds). Each row carries
+// data-* (what a stylesheet selects by: li[data-bought="yes"]), and ARIA's attributes are typed
+// as WAI-ARIA has them: role one of its roles, aria-live one of its keywords.
+
+package yel:shopping@0.1.0;
+
+from "yel:ui" include dom, events;
+from "yel:widgets" include html;
+
+// an item on the list: what it is, whether it is bought
+record item { name: string, bought: bool, }
+
+module app-component {
+    view App {
+        title: string = "Shopping";
+        @(private) draft: string = "";
+        @(private) items: list<item> = [];
+
+        main {
+            class: "shopping"
+            h1 { "{title}" }
+            form {
+                autocomplete: "off"
+                on.submit: { -> items = added(items, draft); draft = ""; }
+                label {
+                    %for: "new-item"
+                    "Item"
+                }
+                input {
+                    id: "new-item"
+                    type: "text"
+                    value: draft
+                    placeholder: "Milk, bread, …"
+                    maxlength: 80
+                    on.input: { change: events.input-change -> draft = change.value; }
+                    on.keydown: { pressed: events.key-event ->
+                        if pressed.key == "Enter" {
+                            items = added(items, draft);
+                            draft = "";
+                        }
+                    }
+                }
+                button {
+                    type: "button"
+                    disabled: draft.trim() == ""
+                    "Add"
+                    on.click: { ->
+                        items = added(items, draft);
+                        draft = "";
+                    }
+                }
+            }
+            if items.len() == 0 {
+                p { "Nothing on the list." }
+            } else {
+                ul {
+                    aria-label: "Items"
+                    for entry in items key(entry.name) {
+                        li {
+                            data-item: entry.name
+                            data-bought: if entry.bought { "yes" } else { "no" }
+                            input {
+                                type: "checkbox"
+                                checked: entry.bought
+                                on.change: { -> items = toggled(items, entry.name); }
+                            }
+                            span { "{entry.name}" }
+                            button {
+                                type: "button"
+                                aria-label: "Remove {entry.name}"
+                                "×"
+                                on.click: { -> items = removed(items, entry.name); }
+                            }
+                        }
+                    }
+                }
+                p {
+                    role: "status"
+                    aria-live: "polite"
+                    meter {
+                        min: 0.0
+                        max: 1.0
+                        value: share(items)
+                    }
+                    " {bought(items)} of {items.len()} bought"
+                }
+            }
+        }
+    }
+
+    // the list with name at its end (nothing added for an empty or a repeated name)
+    @(private) added: func(items: list<item>, name: string) -> list<item> {
+        let trimmed = name.trim();
+        if trimmed == "" { return items; }
+        let out: list<item> = [];
+        for entry in items {
+            if entry.name == trimmed { return items; }
+            out.push(entry);
+        }
+        out.push({ name: trimmed, bought: false, });
+        out
+    }
+
+    @(private) toggled: func(items: list<item>, name: string) -> list<item> {
+        let out: list<item> = [];
+        for entry in items {
+            let next: item = if entry.name == name { { name: entry.name, bought: !entry.bought, } } else { entry };
+            out.push(next);
+        }
+        out
+    }
+
+    @(private) removed: func(items: list<item>, name: string) -> list<item> {
+        items.filter({ entry -> entry.name != name })
+    }
+
+    @(private) bought: func(items: list<item>) -> s32 {
+        let count = 0;
+        for entry in items { if entry.bought { count += 1; } }
+        count
+    }
+
+    // how much of the list is bought, 0 to 1
+    @(private) share: func(items: list<item>) -> f64 {
+        if items.len() == 0 { return 0.0; }
+        bought(items) as f64 / items.len() as f64
+    }
+}

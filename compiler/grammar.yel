@@ -1883,12 +1883,18 @@ module grammar {
             // name: T = value; (a field: a prop, its value to start with); on.name: func(T); (a
             // callback, none given: it does nothing)
             let callback = at(parsing, "on") && at-off(parsing, ".", 1) && is-kind(parsing, 2, TokenKind.id) && at-off(parsing, ":", 3);
-            if callback || (is-kind(parsing, 0, TokenKind.id) && at-off(parsing, ":", 1)) {
+            // (a widget's prefix-*: T;, every attribute named prefix-something: data-*)
+            let prefixed = widget && is-kind(parsing, 0, TokenKind.id) && at-off(parsing, "-", 1) && at-off(parsing, "*", 2) && at-off(parsing, ":", 3);
+            if callback || prefixed || (is-kind(parsing, 0, TokenKind.id) && at-off(parsing, ":", 1)) {
                 if callback {
                     advance(parsing);
                     advance(parsing);
                 }
                 let fname = name(parsing);
+                if prefixed {
+                    advance(parsing);
+                    advance(parsing);
+                }
                 expect(parsing, ":");
                 parse-type(parsing);
                 if at(parsing, "=") {

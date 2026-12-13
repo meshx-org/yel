@@ -1,0 +1,26 @@
+// a component whose exports take and give a WIT interface's types, the interface of types only
+// (tests/components/types-wit): its world uses them from that interface at its package's version
+
+package test:types@0.1.0;
+
+from "test:facts" include facts;
+
+module api {
+    show: func(event: facts.event) -> string {
+        match event {
+            receive(got) => {
+                let (door, items) = got;
+                let names: list<string> = [];
+                for one in items { names.push("{one.name.unwrap-or("-")} x{one.values.len()}"); }
+                "{door:?}: {names.join(", ")}"
+            }
+            quiet => "quiet",
+        }
+    }
+
+    make: func(name: string) -> facts.item {
+        { name: some(name), values: [facts.value.text("a"), facts.value.handle("b"),], }
+    }
+
+    both: func() -> facts.operations { facts.operations.copy | facts.operations.move }
+}

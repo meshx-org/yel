@@ -1,0 +1,4 @@
+"quiet"
+"paste: Budget x1, - x0"
+{name: some("one"), values: [text("a"), handle("b")]}
+{copy, move}

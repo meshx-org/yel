@@ -356,6 +356,7 @@ module analysis {
             wit-read: false,
             wit-types: map.new(),
             wit-done: map.new(),
+            events-key: "",
             root: blank-scope(context.input).pkg,
             visibility: map.new(),
         };
