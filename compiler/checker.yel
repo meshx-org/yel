@@ -220,7 +220,7 @@ module checker {
         let prefix = if what.starts-with("when-") { "when-" } else if kind == "event" { "on-" } else if what.starts-with("as-") { "as-" } else if what.starts-with("value-") { "value-" } else { "set-" };
         let name = what.substring(prefix.len(), what.len());
         let names: list<string> = [];
-        for part in parts { if part.starts-with(prefix) { names.push(part.substring(prefix.len(), part.len())); } }
+        for part in parts { if part.starts-with(prefix) { names.push(shown-attribute(part.substring(prefix.len(), part.len()))); } }
         let diagnostic = diagnostics.error(checking.span, "{tag} has no {kind} {if kind == "event" { "on." } else { "" }}{name}", "");
         let like = diagnostics.closest(name, names);
         if like != "" { diagnostics.help(diagnostic, "did you mean {if kind == "event" { "on." } else { "" }}{like}?"); }
@@ -235,6 +235,41 @@ module checker {
             some(index) => function-name.substring(index + part.len(), function-name.len()),
             none => "",
         }
+    }
+
+    // the func of a widget's prefix-* (widget-Tag-set-data--) for an attribute none declares by
+    // name (widget-Tag-set-data-id; its as- and value- likewise): the longest prefix declared
+    // ("": none)
+    prefixed-attribute: func(checking: Checker, function-name: string) -> string {
+        let rest = function-name.substring(WIDGET-FUNC.len(), function-name.len());
+        let dash = find-byte(rest, 45).unwrap-or(-1);
+        if dash < 0 { return ""; }
+        let what = rest.substring(dash + 1, rest.len());
+        let kind = if what.starts-with("set-") { "set-" } else if what.starts-with("as-") { "as-" } else if what.starts-with("value-") { "value-" } else { "" };
+        if kind == "" { return ""; }
+        let name = what.substring(kind.len(), what.len());
+        let head = function-name.substring(0, function-name.len() - name.len());
+        let found = "";
+        for index in 1..name.len() {
+            if name.byte-at(index) != 45 || index + 1 >= name.len() { continue; }
+            let key = func-key(checking, head + name.substring(0, index) + "--");
+            if key != "" { found = key; }
+        }
+        found
+    }
+
+    // an attribute as its field is written: a prefix-*'s (its funcs' data--) data-*
+    shown-attribute: func(attribute: string) -> string {
+        if attribute.ends-with("--") { attribute.substring(0, attribute.len() - 1) + "*" } else { attribute }
+    }
+
+    // whether a name has an uppercase letter (A to Z)
+    has-upper: func(text: string) -> bool {
+        for index in 0..text.len() {
+            let byte = text.byte-at(index);
+            if byte >= 65 && byte <= 90 { return true; }
+        }
+        false
     }
 
     // a prop as it is written: a callback's field (on-name) on.name
@@ -2284,11 +2319,11 @@ module checker {
         let started = checking.starting;
         checking.starting = false;
         let what = if widget-attribute(base-name(callee), "-as-") != "" {
-            "attribute {widget-attribute(base-name(callee), "-as-")}"
+            "attribute {shown-attribute(widget-attribute(base-name(callee), "-as-"))}"
         } else if widget-attribute(base-name(callee), "-value-") != "" {
-            "attribute {widget-attribute(base-name(callee), "-value-")}"
+            "attribute {shown-attribute(widget-attribute(base-name(callee), "-value-"))}"
         } else if widget-attribute(base-name(callee), "-set-") != "" {
-            "attribute {widget-attribute(base-name(callee), "-set-")}"
+            "attribute {shown-attribute(widget-attribute(base-name(callee), "-set-"))}"
         } else if base-name(callee).starts-with(PROP-AS) {
             "prop {prop-name(base-name(callee).substring(PROP-AS.len(), base-name(callee).len()))}"
         } else if base-name(callee).starts-with(PROP-SETTER) {
@@ -2704,6 +2739,21 @@ module checker {
                 // which no name here resolves to)
                 if key == "" && checking.symbols.funcs.has(called.name) { key = called.name; }
                 if key == "" { key = builtin-pick(checking, called.name, called.args); }
+                // (a widget's attribute none declares by name: its prefix-*'s, its set given the
+                // name; what the prefix is followed by lowercase, as the host makes it)
+                if key == "" && called.name.starts-with(WIDGET-FUNC) {
+                    let prefixed = prefixed-attribute(checking, called.name);
+                    if prefixed != "" {
+                        let set = widget-attribute(called.name, "-set-");
+                        let attribute = if set != "" { set } else if widget-attribute(called.name, "-value-") != "" { widget-attribute(called.name, "-value-") } else { widget-attribute(called.name, "-as-") };
+                        if has-upper(attribute) {
+                            let field = widget-attribute(base-name(prefixed), if set != "" { "-set-" } else if widget-attribute(called.name, "-value-") != "" { "-value-" } else { "-as-" });
+                            type-error(checking, "{attribute}: an attribute of {shown-attribute(field)} is lowercase (a browser lowers its name)");
+                        }
+                        if set != "" { called.args.push({ kind: ExprKind.str-lit(set), span: called.name-span, ty: Type.unit-type, }); }
+                        key = prefixed;
+                    }
+                }
                 if key != "" {
                     if checking.noting && checking.symbols.funcs.has(key) { note-use(checking, called.name-span, key, none); }
                     called.name = key;

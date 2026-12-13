@@ -107,6 +107,22 @@ module rows-view {
     }
 }
 
+// a widget's data-*: an attribute of any name after data-, the host told its name (a constant one
+// as it is made, one that reads state kept current)
+module tagged-view {
+    view Tagged {
+        selected: string = "a";
+
+        VStack {
+            data-panel: "main"
+            Text {
+                data-row-id: selected
+                "{selected}"
+            }
+        }
+    }
+}
+
 // a for in a for's row: each inner row reads the outer row's item (an outer item changed: the
 // inner rows that read it told), an outer row moved takes its inner rows with it, and an inner for
 // of the outer's name reads its own
@@ -412,4 +428,11 @@ main: async func() {
     wait lets-view.set-items(filtered, ["apple", "banana", "cherry", "date",]);
     print("lets: unmount\n");
     lets-view.unmount(filtered);
+
+    let tagged = tagged-view.new();
+    print("tagged: mount (data-panel, data-row-id)\n");
+    wait tagged-view.mount(tagged, 0);
+    print("tagged: selected b (data-row-id kept current)\n");
+    wait tagged-view.set-selected(tagged, "b");
+    tagged-view.unmount(tagged);
 }

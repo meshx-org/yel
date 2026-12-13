@@ -1280,6 +1280,14 @@ module lower {
         []
     }
 
+    // a widget's field prefix-*: T; its prefix's token (none: an empty list)
+    @(private) prefix-before: func(node: SyntaxNode) -> list<SyntaxToken> {
+        let own = tokens(node);
+        if own.len() < 4 || own[0].green.kind != TokenKind.id { return []; }
+        if !is-word(own[1], "-") || !is-word(own[2], "*") || !is-word(own[3], ":") { return []; }
+        [own[0],]
+    }
+
     // the first name token after n's own token v
     @(private) first-name-after: func(node: SyntaxNode, word: string) -> option<SyntaxToken> {
         let seen = false;
@@ -1830,11 +1838,15 @@ module lower {
         widget-fields(lowering, node, wname, [], fields);
         let names: list<string> = [];
         for field in fields {
-            let field-name = name-before(field, ":");
+            // (prefix-*: every attribute named prefix-something, its funcs prefix--: no name has
+            // two hyphens in a row, so none is an attribute's own; its set given the name)
+            let prefix = prefix-before(field);
+            let prefixed = prefix.len() > 0;
+            let field-name = if prefixed { prefix } else { name-before(field, ":") };
             if field-name.len() == 0 { continue; }
             let written = token-name(field-name[0]);
             let at = token-span(lowering, field-name[0]);
-            let shown = if after-on(field, field-name[0]) { "on.{written}" } else { written };
+            let shown = if after-on(field, field-name[0]) { "on.{written}" } else if prefixed { "{written}-*" } else { written };
             if names.contains(shown) {
                 view-error(lowering, at, "widget {wname} has {shown} already (one of its bases')");
                 continue;
@@ -1865,16 +1877,23 @@ module lower {
                 continue;
             }
             let value = build.method(build.field(build.name("dom"), "attribute-value"), case, [build.name("value"),]);
-            made("set-{written}", ["node", "value",], [node-type, ty,], Type.unit-type, [
-                build.run(build.module-call("dom", "set-attribute", [build.name("node"), build.text(written), value,])),
-            ]);
+            let fname = if prefixed { "{written}--" } else { written };
+            if prefixed {
+                made("set-{fname}", ["node", "value", "name",], [node-type, ty, Type.string-type,], Type.unit-type, [
+                    build.run(build.module-call("dom", "set-attribute", [build.name("node"), build.name("name"), value,])),
+                ]);
+            } else {
+                made("set-{fname}", ["node", "value",], [node-type, ty,], Type.unit-type, [
+                    build.run(build.module-call("dom", "set-attribute", [build.name("node"), build.text(written), value,])),
+                ]);
+            }
             // (a value of the attribute's type, as itself: what reads one kept current is typed
             // by, its literals ("bold") the attribute's; and as the host takes it)
-            made("as-{written}", ["value",], [ty,], ty, [build.value(build.name("value")),]);
+            made("as-{fname}", ["value",], [ty,], ty, [build.value(build.name("value")),]);
             // (as std's view-nodes.Value; a color's kept only as a style is)
             let as-value = if case == "str" { "text" } else if case == "bool" { "flag" } else if case == "s32" { "whole" } else if case == "f64" { "real" } else { "" };
             if as-value != "" {
-                made("value-{written}", ["value",], [ty,], Type.named(intern("view-nodes.Value")), [
+                made("value-{fname}", ["value",], [ty,], Type.named(intern("view-nodes.Value")), [
                     build.value(build.method(build.field(build.name("view-nodes"), "Value"), as-value, [build.name("value"),])),
                 ]);
             }

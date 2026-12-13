@@ -403,3 +403,16 @@ lets: items + date (shown made again; opened kept)
   (shown made for "an")
 lets: unmount
   remove 119
+tagged: mount (data-panel, data-row-id)
+  create-element VStack -> 139
+  set-attribute 139 data-panel str("main")
+  create-element Text -> 140
+  set-attribute 140 data-row-id str("a")
+  create-text "a" -> 141
+  append-child 140 141
+  append-child 139 140
+  append-child 0 139
+tagged: selected b (data-row-id kept current)
+  set-attribute 140 data-row-id str("b")
+  set-text-content 141 "b"
+  remove 139
