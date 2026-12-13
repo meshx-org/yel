@@ -8,7 +8,9 @@
 // yelc2.c must equal yelc3.c: the compiler, built by itself, reproduces itself (a fixed point).
 // yelc1 may differ from yelc2: it was built by the seed's code generator, not by the new one. Each
 // stage is made once for what goes into it (the compiler's sources, the prelude and std, the
-// compiler compiling it), so a build with none of them changed makes nothing.
+// compiler compiling it; not their tests, <name>.test.yel, which a compile leaves out), so a build
+// with none of them changed makes nothing. A test waits for yelc2 alone, not for stage 3 and the
+// fixed point, which run beside the tests (the test step waits for them).
 //
 //   yelc build -p build              the stages, installed in build/ (yelc1, yelc2, the C of each
 //                                    and yelc3.c), and the fixed point checked
@@ -16,6 +18,9 @@
 //                                    suite's own step)
 //   yelc build -p build update-seed  and, the tests passed, yelc3.c the seed
 //   -Dseed=<yelc>                    what compiles stage 1 (build/yelc0)
+//   -Dstages=1                       stage 1 alone, the tests by yelc1: for a compiler edit, its
+//                                    results in a stage's time, not three (3: every stage, the
+//                                    fixed point; bootstrap.sh --quick)
 //   -Dc-optimize=-O2                 how cc builds the tests (-O0, for development; flags apart by
 //                                    spaces)
 //   -Dc-optimize-compiler=-O2        how cc builds the stages and the compiler's tests (-O1: each
@@ -55,35 +60,54 @@ main: async func() {
         let compiler-flags = b.option("c-optimize-compiler", "How cc builds the stages and the compiler's tests: -O1 (development), -O2", "-O1").split(" ");
         let floor = b.option("gc-min-mb", "The heap (MiB) a stage's compiler and the compiler's tests start from", "1024");
 
+        let stages = b.option("stages", "3: stages 1 to 3, the fixed point checked, the tests by yelc2; 1: stage 1 alone, the tests by yelc1 (development)", "3");
+        if stages != "1" && stages != "3" { panic("-Dstages is 1 or 3: not {stages}"); }
+
         let c1 = compiled(b, 1, seed, version-file, floor);
         let yelc1 = linked(b, 1, c1, compiler-flags);
-        let c2 = compiled(b, 2, yelc1, version-file, floor);
-        let yelc2 = linked(b, 2, c2, compiler-flags);
-        let c3 = compiled(b, 3, yelc2, version-file, floor);
-
-        // (the fixed point after the installs, so build/ has stages 2 and 3 to compare where they
-        // differ)
-        let check = b.command([
-            "sh",
-            "-c",
-            "cmp -s \"$0\" \"$1\" && echo 'fixed point: yelc2.c == yelc3.c' || \{ echo \"no fixed point: diff $0 $1\"; exit 1; \}",
-        ]).named("fixed point");
-        check.add-argument(c2);
-        check.add-argument(c3);
-        for installing in [
-            b.install-executable(yelc1, "yelc1"),
-            b.install-executable(yelc2, "yelc2"),
-            b.install-file(c1, "yelc1.c"),
-            b.install-file(c2, "yelc2.c"),
-            b.install-file(c3, "yelc3.c"),
-        ] {
-            check.depend(installing);
+        let installed-yelc1 = b.install-executable(yelc1, "yelc1");
+        let installed-c1 = b.install-file(c1, "yelc1.c");
+        if stages == "1" {
+            // (yelc1 runs the compiler's new source, so the tests try its new code: only how the
+            // seed's code generator compiled it is not tried, which stage 2 does)
+            tests(b, "build/yelc1", installed-yelc1, flags, compiler-flags, floor, none);
+        } else {
+            three(b, yelc1, installed-yelc1, c1, installed-c1, version-file, flags, compiler-flags, floor);
         }
-        b.installed.depend(check);
-        b.step("fixed-point", "Check that stage 2's C is stage 3's", [check,]);
-
-        tests(b, flags, compiler-flags, floor, c3);
     });
+}
+
+// stages 2 and 3 after stage 1, the fixed point, and the tests by yelc2
+three: func(b: build.builder, yelc1: build.generated, installed-yelc1: build.step, c1: build.generated, installed-c1: build.step, version-file: build.generated, flags: list<string>, compiler-flags: list<string>, floor: string) {
+    let c2 = compiled(b, 2, yelc1, version-file, floor);
+    let yelc2 = linked(b, 2, c2, compiler-flags);
+    let installed-yelc2 = b.install-executable(yelc2, "yelc2");
+    let c3 = compiled(b, 3, yelc2, version-file, floor);
+
+    // (the fixed point after the installs, so build/ has stages 2 and 3 to compare where they
+    // differ)
+    let check = b.command([
+        "sh",
+        "-c",
+        "cmp -s \"$0\" \"$1\" && echo 'fixed point: yelc2.c == yelc3.c' || \{ echo \"no fixed point: diff $0 $1\"; exit 1; \}",
+    ]).named("fixed point");
+    check.add-argument(c2);
+    check.add-argument(c3);
+    for installing in [
+        installed-yelc1,
+        installed-yelc2,
+        installed-c1,
+        b.install-file(c2, "yelc2.c"),
+        b.install-file(c3, "yelc3.c"),
+    ] {
+        check.depend(installing);
+    }
+    b.installed.depend(check);
+    b.step("fixed-point", "Check that stage 2's C is stage 3's", [check,]);
+
+    // (each test waits for yelc2 alone: stage 3 and the fixed point run beside them, and the
+    // test step waits for those too)
+    tests(b, "build/yelc2", installed-yelc2, flags, compiler-flags, floor, some(c3));
 }
 
 // stage n's C: the compiler compiled by yelc, version (a file the build writes) embedded as its
@@ -94,13 +118,30 @@ compiled: func(b: build.builder, n: s64, yelc: build.place, version: build.gener
     compiling.set-environment("YEL_GC_MIN_MB", floor);
     compiling.add-argument(version);
     let c = compiling.output-file("yelc{n}.c");
-    for read in ["compiler", "runtime/prelude.yel", "runtime/std",] { compiling.input(read); }
+    compiling.input("runtime/prelude.yel");
+    for dir in ["compiler", "runtime/std",] {
+        for read in sources(b, dir) { compiling.input(read); }
+    }
     // (the seed by what it holds: one a stage makes is keyed by that stage)
     match yelc {
         let given: string => compiling.input(given),
         _ => {}
     }
     c
+}
+
+// what a stage reads of dir: every file in it and its folders but the tests (<name>.test.yel: a
+// compile leaves them out), so a test edited makes no stage again
+sources: func(b: build.builder, dir: string) -> list<string> {
+    let out: list<string> = [];
+    for entry in b.entries(dir) {
+        if entry.ends-with("/") {
+            for inner in sources(b, dir + "/" + entry.substring(0, entry.len() - 1)) { out.push(inner); }
+        } else if !entry.ends-with(".test.yel") {
+            out.push(dir + "/" + entry);
+        }
+    }
+    out
 }
 
 // stage n's compiler: its C built by cc, with the runtime
@@ -119,13 +160,15 @@ linked: func(b: build.builder, n: s64, c: build.generated, flags: list<string>) 
     yelc
 }
 
-// ---- the tests: each by build/yelc2 (installed, so it finds its runtime and std), once the
-// stages and the fixed point are
+// ---- the tests: each by build/yelc2 (installed, so it finds its runtime and std), once that is
+// (-Dstages=1: by build/yelc1)
 
 // what makes them, and the steps they go in
 resource Tests {
     b: build.builder,
     yelc: string,
+    // what each test waits for: its compiler's install
+    ready: build.step,
     flags: list<string>,
     // how the compiler's tests build and the heap they start from (-Dc-optimize-compiler,
     // -Dgc-min-mb: each checks the whole compiler, as a stage does)
@@ -147,7 +190,8 @@ resource Tests {
     parts: s64,
 }
 
-tests: func(b: build.builder, flags: list<string>, compiler-flags: list<string>, floor: string, c3: build.generated) {
+// (c3: stage 3's C, what the compiler compiling itself must make again; none with one stage)
+tests: func(b: build.builder, yelc: string, ready: build.step, flags: list<string>, compiler-flags: list<string>, floor: string, c3: option<build.generated>) {
     let full = b.option("full", "The compiler compiling itself under GC stress too", "false") == "true";
     let stress = b.option("gc-stress", "Allocations between collections, the compiler compiling itself (-Dfull)", "5000");
     let stress-wasm = b.option("gc-stress-wasm", "Allocations between collections, the compiler as wasm compiling itself (-Dfull)", "20000");
@@ -160,36 +204,41 @@ tests: func(b: build.builder, flags: list<string>, compiler-flags: list<string>,
     let (part, parts) = shard(b.option("shard", "Of tests/language and tests/std, only the i-th of n parts (<i>/<n>)", ""));
     let all = b.step("test", "Every test", [b.installed,]);
     let filter = b.option("test-filter", "Of tests/language and tests/std, only those whose path holds it", "");
-    let t: Tests = { b: b, yelc: "build/yelc2", flags: flags, compiler-flags: compiler-flags, floor: floor, filter: filter, all: all, hosts: [], interp: interp, gc-stress: gc-stress, incremental: incremental, part: part, parts: parts, };
+    let t: Tests = { b: b, yelc: yelc, ready: ready, flags: flags, compiler-flags: compiler-flags, floor: floor, filter: filter, all: all, hosts: [], interp: interp, gc-stress: gc-stress, incremental: incremental, part: part, parts: parts, };
 
     language(t);
     programs(t);
     packages(t);
     formats(t);
 
-    if full {
-        // (the compiler compiling itself with a collection every n allocations makes the same C)
-        let compiling = after(t, b.command([t.yelc, "compiler",]).named("self-compile (YEL_GC_STRESS={stress})"));
-        compiling.set-environment("YEL_GC_STRESS", stress);
-        let c = compiling.output-file("yelc3.stress.c");
-        compiling.input(t.yelc);
-        suite(t, "test-self-compile", "The compiler compiling itself under GC stress", [same(t, "self-compile", c3, c),]);
+    match c3 {
+        some(stage3) => {
+            if full {
+                // (the compiler compiling itself with a collection every n allocations makes the
+                // same C)
+                let compiling = after(t, b.command([t.yelc, "compiler",]).named("self-compile (YEL_GC_STRESS={stress})"));
+                compiling.set-environment("YEL_GC_STRESS", stress);
+                let c = compiling.output-file("yelc3.stress.c");
+                compiling.input(t.yelc);
+                suite(t, "test-self-compile", "The compiler compiling itself under GC stress", [same(t, "self-compile", stage3, c),]);
+            }
+            let seeding = b.command([
+                "sh",
+                "-c",
+                "if cmp -s build/yelc3.c seed/yelc.c; then echo 'seed: unchanged'; else cp build/yelc3.c seed/yelc.c && rm -rf seed/runtime && echo 'seed: updated (seed/yelc.c)'; fi",
+            ]).named("update seed");
+            // (the runtime an older seed needed goes with it)
+            seeding.depend(all);
+            b.step("update-seed", "Every test, then yelc3.c the seed", [seeding,]);
+        }
+        // (one stage: no stage 3 to compare a self-compile with, nor to make the seed)
+        none => { if full { panic("-Dfull checks the compiler compiling itself against stage 3: not with -Dstages=1"); } }
     }
-
     if sdk != "" { components(t, sdk, if full { stress-wasm } else { "" }, c3); }
     match b.find-program("clang") {
         some(_) => { if bitcode-tested { bitcode(t, sdk); } }
         none => {}
     }
-    let seeding = b.command([
-        "sh",
-        "-c",
-        "if cmp -s build/yelc3.c seed/yelc.c; then echo 'seed: unchanged'; else cp build/yelc3.c seed/yelc.c && rm -rf seed/runtime && echo 'seed: updated (seed/yelc.c)'; fi",
-    ]).named("update seed");
-    // (the runtime an older seed needed goes with it)
-    seeding.depend(all);
-
-    b.step("update-seed", "Every test, then yelc3.c the seed", [seeding,]);
 }
 
 // tests/packages: each package there with an expected output (tests/packages/<name>.out; one
@@ -370,7 +419,7 @@ formats: func(t: Tests) {
 // called by the host, tests/host and yelc test's runner as components, the view examples (yelc
 // build, as the shell's hosts take them); stress (-Dfull: its -Dgc-stress-wasm): the compiler as a
 // component compiling itself under GC stress
-components: func(t: Tests, sdk: string, stress: string, c3: build.generated) {
+components: func(t: Tests, sdk: string, stress: string, c3: option<build.generated>) {
     let b = t.b;
     let clang = sdk + "/bin/clang";
     let runtime-compiling = b.command([clang, "--target=wasm32-wasip3",]).named("runtime (wasm)");
@@ -446,30 +495,35 @@ components: func(t: Tests, sdk: string, stress: string, c3: build.generated) {
     let examples = shell(t, "view examples (yelc build)", "cd examples && rm -rf .yel-cache yel-out && ../$0 build -Dwasi-sdk=$1 > /dev/null || exit 1\nfor name in hello todo settings search; do\n\twit=$(ls -d .yel-cache/o/*/\"$name-wit\" 2>/dev/null | head -1)\n\t[ -f \"yel-out/$name.wasm\" ] && grep -q 'resource app' \"$wit/world.wit\" && grep -q 'dispatch: async func(handler-id: u32, payload: event-payload);' \"$wit/world.wit\" || \{ echo \"view example $name\"; exit 1; \}\ndone", [t.yelc, sdk,]);
     steps.push(examples);
 
-    if stress != "" {
-        // the compiler as a component (its files through wasi:filesystem) compiling itself under
-        // stress (an 8 MiB stack, as native has)
-        let compiler = component(t, clang, runtime, "yelc", "compiler", [], false);
-        let compiling = after(t, b.command([
-            "wasmtime",
-            "run",
-            "-W",
-            "component-model-async=y",
-            "-S",
-            "p3=y",
-            "--dir",
-            ".",
-            "--env",
-            "YEL_GC_STRESS={stress}",
-            compiler.0,
-            "compiler",
-        ]).named("wasm self-compile (YEL_GC_STRESS={stress})"));
-        let c = compiling.output-file("yelc3.wasm.c");
-        compiling.add-argument("runtime/prelude.yel");
-        for one in ["compiler", "runtime/prelude.yel", "runtime/std",] { compiling.input(one); }
-        steps.push(same(t, "wasm self-compile", c3, c));
+    match c3 {
+        some(stage3) => { if stress != "" { steps.push(wasm-self-compile(t, clang, runtime, stress, stage3)); } }
+        none => {}
     }
     suite(t, "test-components", "The WASI 0.3 component tests (wasmtime)", steps);
+}
+
+// (-Dfull) the compiler as a component (its files through wasi:filesystem) compiling itself under
+// stress (an 8 MiB stack, as native has): stage 3's C again
+wasm-self-compile: func(t: Tests, clang: string, runtime: build.generated, stress: string, c3: build.generated) -> build.step {
+    let compiler = component(t, clang, runtime, "yelc", "compiler", [], false);
+    let compiling = after(t, t.b.command([
+        "wasmtime",
+        "run",
+        "-W",
+        "component-model-async=y",
+        "-S",
+        "p3=y",
+        "--dir",
+        ".",
+        "--env",
+        "YEL_GC_STRESS={stress}",
+        compiler.0,
+        "compiler",
+    ]).named("wasm self-compile (YEL_GC_STRESS={stress})"));
+    let c = compiling.output-file("yelc3.wasm.c");
+    compiling.add-argument("runtime/prelude.yel");
+    for one in ["compiler", "runtime/prelude.yel", "runtime/std",] { compiling.input(one); }
+    same(t, "wasm self-compile", c3, c)
 }
 
 // the bitcode backend (compiler/llvm.yel) against the C one (tools/bitcode-test.sh, in parts): the
@@ -521,11 +575,11 @@ sharing: func(t: Tests, s: build.step) -> build.step {
     s
 }
 
-// an artifact of the tests: compiled by build/yelc2 (once it is made) as cc builds the stages
+// an artifact of the tests: compiled by the tests' compiler (once it is installed)
 artifact: func(t: Tests, made: build.artifact) -> build.artifact {
     made.compiler(t.yelc);
     made.c-flags(t.flags);
-    made.compile.depend(t.b.installed);
+    made.compile.depend(t.ready);
     made
 }
 
@@ -562,9 +616,9 @@ stress-runs: func(t: Tests) -> list<bool> {
     if t.gc-stress { [false, true,] } else { [false,] }
 }
 
-// a step of the tests: run once build/yelc2 is made
+// a step of the tests: run once their compiler is installed
 after: func(t: Tests, s: build.step) -> build.step {
-    s.depend(t.b.installed);
+    s.depend(t.ready);
     s
 }
 

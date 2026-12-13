@@ -18,8 +18,11 @@
 #                                  20000: wasmtime's run is the slow one; lower both when the GC's
 #                                  or the ABI's rooting changes: the tests already collect before
 #                                  every one)
+#   ./bootstrap.sh --quick         for a compiler edit: stage 1 alone, and every test by it
+#                                  (yelc1: the compiler's new source, built by the seed); no
+#                                  stage 2 or 3, no fixed point (./bootstrap.sh, before a push)
 #   ./bootstrap.sh --update-seed   --full, then, every test passed, yelc3.c the new seed
-#   ./bootstrap.sh [--full] <step>...   build.yel's steps instead (build/yelc0 build --help lists
+#   ./bootstrap.sh [--full|--quick] <step>...   build.yel's steps instead (build/yelc0 build --help lists
 #                                  them: test-language, test-run, test-packages, ...)
 #
 # A new language feature lands in two steps, because the seed only compiles what it knew: first
@@ -29,9 +32,11 @@ cd "$(dirname "$0")"
 mkdir -p build
 CC=${CC:-cc}
 full=false
+stages=3
 steps=test
 case "${1:-}" in
 --full) full=true; shift ;;
+--quick) stages=1; shift ;;
 --update-seed) full=true; steps=update-seed; shift ;;
 esac
 [ $# -gt 0 ] && steps="$*"
@@ -91,5 +96,5 @@ if [ -d seed/runtime ]; then
 fi
 
 # (the steps one word each)
-exec "$builder" build -p build --summary "-Dseed=$builder" "-Dc-optimize=$OPT" "-Dc-optimize-compiler=$COMPILER_OPT" "-Dfull=$full" \
+exec "$builder" build -p build --summary "-Dseed=$builder" "-Dc-optimize=$OPT" "-Dc-optimize-compiler=$COMPILER_OPT" "-Dfull=$full" "-Dstages=$stages" \
 	"-Dgc-stress=${GC_STRESS:-5000}" "-Dgc-stress-wasm=${GC_STRESS_WASM:-20000}" $steps

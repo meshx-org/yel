@@ -2564,7 +2564,9 @@ static void y_request_run(uv_work_t *work) {
 	switch (r->op) {
 	case Y_POOL_PREAD: result = pread((int)a[0], (void *)(uintptr_t)a[1], (size_t)a[2], (off_t)a[3]); break;
 	case Y_POOL_PWRITE: result = pwrite((int)a[0], (const void *)(uintptr_t)a[1], (size_t)a[2], (off_t)a[3]); break;
-	case Y_POOL_OPENAT: result = openat((int)a[0], (const char *)(uintptr_t)a[1], (int)a[2], 0666); break;
+	// (close-on-exec, as libuv opens its own: else a program started while a file is open to write
+	// keeps it open, and running that file fails, busy, until it ends)
+	case Y_POOL_OPENAT: result = openat((int)a[0], (const char *)(uintptr_t)a[1], (int)a[2] | O_CLOEXEC, 0666); break;
 	case Y_POOL_MKDIRAT: result = mkdirat((int)a[0], (const char *)(uintptr_t)a[1], 0777); break;
 	case Y_POOL_UNLINKAT: result = unlinkat((int)a[0], (const char *)(uintptr_t)a[1], (int)a[2]); break;
 	case Y_POOL_RENAMEAT:
@@ -2976,7 +2978,7 @@ int64_t yel_host_clocks_realtime(void) { return ((int64_t)CLOCK_REALTIME); }
 int64_t yel_host_clocks_monotonic(void) { return ((int64_t)CLOCK_MONOTONIC); }
 yunit yel_host_clocks_get_time(int64_t a1, int64_t a2) { return (clock_gettime((clockid_t)(a1), (struct timespec *)(uintptr_t)(a2)), (yunit)0); }
 yunit yel_host_clocks_get_resolution(int64_t a1, int64_t a2) { return (clock_getres((clockid_t)(a1), (struct timespec *)(uintptr_t)(a2)), (yunit)0); }
-int64_t yel_host_filesystem_openat(int64_t a1, int64_t a2, int64_t a3) { return ((int64_t)openat((int)(a1), (const char *)(uintptr_t)(a2), (int)(a3), 0666)); }
+int64_t yel_host_filesystem_openat(int64_t a1, int64_t a2, int64_t a3) { return ((int64_t)openat((int)(a1), (const char *)(uintptr_t)(a2), (int)(a3) | O_CLOEXEC, 0666)); }
 int64_t yel_host_filesystem_close(int64_t a1) { return ((int64_t)close((int)(a1))); }
 int64_t yel_host_filesystem_pread(int64_t a1, int64_t a2, int64_t a3, int64_t a4) { return ((int64_t)pread((int)(a1), (void *)(uintptr_t)(a2), (size_t)(a3), (off_t)(a4))); }
 int64_t yel_host_filesystem_pwrite(int64_t a1, int64_t a2, int64_t a3, int64_t a4) { return ((int64_t)pwrite((int)(a1), (const void *)(uintptr_t)(a2), (size_t)(a3), (off_t)(a4))); }

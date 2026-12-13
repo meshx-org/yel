@@ -125,6 +125,7 @@ Only a C compiler is needed:
 ```sh
 ./bootstrap.sh               # the seed, stages 1 to 3, the fixed point, every test
 ./bootstrap.sh --full        # -O2, and the compiler compiling itself under GC stress
+./bootstrap.sh --quick       # stage 1 alone and every test by it: a compiler edit's results sooner
 build/yelc2 --version        # the compiler it made
 ```
 
@@ -132,7 +133,10 @@ While working on it, `./bootstrap.sh -Dskip-interp -Dskip-gc-stress -Dskip-incre
 what a PR runs on each target, much faster: every test natively, and the compiler's tests but its
 incremental check's. `./bootstrap.sh test-language` (or `test-run`, `test-units`, ...: `build/yelc0
 build --help` lists them) runs one suite, `-Dtest-filter=<text>` only the tests of `tests/language`
-and `tests/std` whose path holds it, and `-Dshard=<i>/<n>` only every n-th of them.
+and `tests/std` whose path holds it, and `-Dshard=<i>/<n>` only every n-th of them. After a compiler
+edit, `./bootstrap.sh --quick` (with any of those) builds stage 1 alone and runs the tests with it:
+`yelc1` runs the compiler's new source, so only how the seed compiled it goes untried, which the
+three stages and the fixed point of `./bootstrap.sh` try before a push.
 
 A quick build compiles each test's C at `-O0` but the compilers at `-O1` and the runtime at `-O2`
 (`OPT`, `COMPILER_OPT`, `RUNTIME_OPT`), and starts each stage's heap at 1 GiB
