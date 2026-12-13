@@ -35,7 +35,8 @@
 //
 // A run or a command may check what it does: step.expect-output(file) (what it
 // prints, its standard output and error, must be what file holds), step.expect-exit(code) (how it
-// ends: 0 where neither is asked), and step.set-environment(name, value) gives it a variable.
+// ends: 0 where neither is asked), and step.set-environment(name, value) gives it a variable (part
+// of the key of what it makes: made again where the variable is set otherwise).
 //
 // The steps run together, each once what it depends on is done, at most -j of their programs at
 // once (-j<n>; as many as the system has cores by default). A step that fails fails those that
@@ -621,13 +622,18 @@ module build {
                 none => wait ended(b, s, program, arguments, ""),
             };
         }
-        // (the key: the program, its arguments as written, what its inputs hold)
+        // (the key: the program, its arguments as written, the variables it is given (what one
+        // holds may change what it makes: WASI_SDK set or not), what its inputs hold)
         let key = mixed(1469598103934665603, program);
         for one in given {
             match one {
                 let text: string => { key = mixed(key, "argument {text}"); }
                 let made: generated => { key = mixed(key, "output {made.name} of {made.step.out}"); }
             }
+        }
+        for pair in s.environment {
+            let (name, value) = pair;
+            key = mixed(key, "environment {name}={value}");
         }
         for one in s.inputs {
             for file in wait all-files(located(b, one)) {
