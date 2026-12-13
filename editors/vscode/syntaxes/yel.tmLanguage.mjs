@@ -77,8 +77,9 @@ const grammar = {
     attribute: {
       begin: String.raw`(@)(${ID})?(\()`,
       beginCaptures: {
-        1: { name: "punctuation.definition.attribute.yel" },
-        2: { name: "entity.name.function.attribute.yel" },
+        // (as Odin's grammar has them: the @ a keyword's, the names in it attributes')
+        1: { name: "keyword.control.attribute.yel" },
+        2: { name: "entity.other.attribute-name.yel" },
         3: { name: "punctuation.definition.attribute.begin.yel" },
       },
       end: String.raw`\)`,

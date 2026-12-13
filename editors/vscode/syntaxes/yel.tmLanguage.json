@@ -94,10 +94,10 @@
       "begin": "(@)(%?[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)?(\\()",
       "beginCaptures": {
         "1": {
-          "name": "punctuation.definition.attribute.yel"
+          "name": "keyword.control.attribute.yel"
         },
         "2": {
-          "name": "entity.name.function.attribute.yel"
+          "name": "entity.other.attribute-name.yel"
         },
         "3": {
           "name": "punctuation.definition.attribute.begin.yel"
