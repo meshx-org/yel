@@ -19,6 +19,9 @@ name: Test
 # into it, so the stages from an earlier commit are made again only where that changed, and a PR
 # that leaves the compiler, the runtime and the seed alone builds none of them. Only main saves
 # (PRs read main's caches, not each other's). A run by hand with cold set builds from the seed.
+# A PR's once jobs don't build theirs: a stages job builds linux-x64's once in the run (from main's
+# too) and hands them on as an artifact, so a PR that changes the compiler builds its stages once
+# for them, not in each.
 on:
   push:
     branches: [main]
@@ -205,12 +208,69 @@ jobs:
           name: bootstrap-full
           path: bootstrap.log
 
+  # a PR's stages for linux-x64, built once for the once jobs (from main's, as every job's), not in
+  # each of them: where the PR changes the compiler, four runners each built the same stages. Handed
+  # on as a tar, which keeps what is executable (an artifact by itself does not), at the same path
+  # on every runner (std:build's keys hold absolute paths)
+  stages:
+    if: github.event_name == 'pull_request'
+    name: stages (linux-x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # (main's stages for linux-x64, the bootstrap job's; see the top)
+      - name: restore the stages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build
+            .yel-cache
+          key: stages-v1-linux-x64-${{ hashFiles('seed/**', 'compiler/**', 'runtime/**', 'bootstrap.sh', 'build.yel') }}
+          restore-keys: stages-v1-linux-x64-
+      - name: bootstrap
+        shell: bash
+        run: ./bootstrap.sh install 2>&1 | tee bootstrap.log
+      - name: pack the stages
+        run: tar -cf stages.tar build .yel-cache
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stages-linux-x64
+          path: stages.tar
+          retention-days: 1
+      - name: summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## stages (linux-x64)'
+            echo
+            grep -E '^(build: [0-9]+ steps ran|fixed point|no fixed point)' bootstrap.log | sed 's/$/  /' || true
+            echo
+            echo '<details><summary>failures</summary>'
+            echo
+            echo '```'
+            grep -E 'FAIL|failed|error:' bootstrap.log | head -50 || true
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: upload log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bootstrap-stages
+          path: bootstrap.log
+
   # a PR's share of what no target changes, each part on a runner of its own (a push to main runs it
   # in each target's job): tests/language and tests/std in three parts, interpreted (each target's
   # job runs them natively); and the units and packages (std's tests under GC stress, the
-  # compiler's incremental checks). No LLVM: none of these steps is the bitcode backend's
+  # compiler's incremental checks). No LLVM: none of these steps is the bitcode backend's. Each
+  # starts from the stages job's stages
   once:
     if: github.event_name == 'pull_request'
+    needs: stages
     name: once ${{ matrix.part }} (linux-x64)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -230,17 +290,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # (main's stages for linux-x64, the bootstrap job's; see the top)
-      - name: restore the stages
-        id: stages
-        if: ${{ !inputs.cold }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: |
-            build
-            .yel-cache
-          key: stages-v1-linux-x64-${{ hashFiles('seed/**', 'compiler/**', 'runtime/**', 'bootstrap.sh', 'build.yel') }}
-          restore-keys: stages-v1-linux-x64-
+          name: stages-linux-x64
+      - name: unpack the stages
+        run: tar -xf stages.tar && rm stages.tar
       - name: bootstrap and test
         shell: bash
         env:
