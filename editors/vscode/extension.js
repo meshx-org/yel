@@ -74,7 +74,8 @@ async function start() {
 		"Yel",
 		{ command: server.command, args: server.args, options: { cwd } },
 		{
-			documentSelector: [{ language: "yel" }],
+			// (files on disk: yel-lsp reads a document's package from its path)
+			documentSelector: [{ scheme: "file", language: "yel" }],
 			outputChannelName: "Yel",
 		},
 	);
