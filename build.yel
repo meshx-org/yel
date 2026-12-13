@@ -35,7 +35,7 @@
 //                                    whole compiler again and again: the slowest of all)
 //                                    (each skip a part no target changes: CI runs it on one target)
 //   -Dskip-bitcode                   not the bitcode backend's tests (they run where clang is, and
-//                                    need LLVM's opt: macOS on Intel has no LLVM to install)
+//                                    need LLVM's opt: for a machine without LLVM)
 //   -Dshard=<i>/<n>                  of tests/language and tests/std, only the i-th of n parts (1 to
 //                                    n: CI runs the parts on runners of their own)
 //   -Dtest-filter=<text>             of tests/language and tests/std, only those whose path holds it

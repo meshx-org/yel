@@ -6,7 +6,7 @@
 # YEL_VERSION   the release's tag (pre-alpha-3); by default the newest, pre-releases included
 # YEL_INSTALL   where it goes (by default ~/.yel): the archive's directory, bin/ in it
 #
-# Linux and macOS, x64 and arm64. A C compiler (cc) builds what yelc makes.
+# Linux on x64 and arm64, macOS on Apple silicon (arm64). A C compiler (cc) builds what yelc makes.
 set -eu
 
 repo=meshx-org/yel
@@ -29,6 +29,11 @@ arm64 | aarch64) cpu=arm64 ;;
 esac
 # (an x64 shell under Rosetta on an arm64 Mac: the arm64 build)
 if [ "$os-$cpu" = darwin-x64 ] && [ "$(sysctl -n sysctl.proc_translated 2> /dev/null || echo 0)" = 1 ]; then cpu=arm64; fi
+# (an Intel Mac: no release after pre-alpha-2 has its build; YEL_VERSION=pre-alpha-2 or older
+# still finds one)
+if [ "$os-$cpu" = darwin-x64 ] && [ -z "${YEL_VERSION:-}" ]; then
+	fail "no release for Intel macOS (Apple silicon only): build from source, https://github.com/$repo#building-from-source; YEL_VERSION=pre-alpha-2 installs the last with an Intel build"
+fi
 target="$os-$cpu"
 
 # the newest release, pre-releases included (GitHub's latest is the newest stable one only)
