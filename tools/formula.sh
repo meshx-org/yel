@@ -24,14 +24,11 @@ class Yel < Formula
   version "$tag"
   license "MIT"
 
+  # (macOS on Apple silicon only: there is no Intel macOS build)
   on_macos do
     on_arm do
       url "$base/yel-darwin-arm64.tar.gz"
       sha256 "$(sum darwin-arm64)"
-    end
-    on_intel do
-      url "$base/yel-darwin-x64.tar.gz"
-      sha256 "$(sum darwin-x64)"
     end
   end
 
