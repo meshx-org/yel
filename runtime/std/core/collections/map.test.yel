@@ -62,4 +62,44 @@ module map-tests {
         options.add(some(1));
         expect.equal(options.values(), [some(1), none,]);
     }
+
+    @(test) gets-or-adds-and-lists-entries: func() {
+        let groups: map<string, list<s32>> = map.new();
+        groups.get-or-add("odd", { -> [] }).push(1);
+        groups.get-or-add("even", { -> [] }).push(2);
+        groups.get-or-add("odd", { -> [] }).push(3);
+        expect.equal(groups["odd"], [1, 3,]);
+        expect.equal(groups.entries(), [("odd", [1, 3,]), ("even", [2,]),]);
+        let copied = groups.copy();
+        copied.remove("odd");
+        expect.equal(groups.len(), 2);
+        expect.holds(!groups.is-empty());
+        groups.clear();
+        expect.holds(groups.is-empty());
+        expect.equal(groups.keys(), []);
+        groups.set("again", [4,]);
+        expect.equal(groups.entries(), [("again", [4,]),]);
+    }
+
+    // a key taken out leaves its slot in the index, passed over: every other key is still found,
+    // and a key set again after it is found
+    @(test) finds-past-what-was-taken-out: func() {
+        let squares: map<s32, s32> = map.new();
+        for i in 0..1000 { squares.set(i, i * i); }
+        for i in 0..1000 { if i % 3 == 0 { squares.remove(i); } }
+        for i in 0..1000 { expect.equal(squares.has(i), i % 3 != 0); }
+        for i in 0..1000 { if i % 3 == 0 { squares.set(i, -i); } }
+        expect.equal(squares.len(), 1000);
+        expect.equal(squares[999], -999);
+        expect.equal(squares[998], 996004);
+        for i in 0..1000 { squares.remove(i); }
+        expect.holds(squares.is-empty());
+    }
+
+    @(test) makes-a-set-of-a-list: func() {
+        let seen = set.of(["b", "a", "b", "c", "a",]);
+        expect.equal(seen.values(), ["b", "a", "c",]);
+        seen.clear();
+        expect.holds(seen.is-empty());
+    }
 }

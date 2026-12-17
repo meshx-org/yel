@@ -39,24 +39,9 @@ module format {
 
     // an integer in base (2 to 16), its letters upper case where upper; a - before a negative one
     to-radix: func(value: s64, base: s32, upper: bool) -> string {
-        if value == 0 { return "0"; }
-        let letters = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" };
-        let wide = base as s64;
-        let digits: list<string> = [];
-        // a negative's digits from its negative remainders (s64's least has no positive)
-        let rest = value;
-        for step in 0..64 {
-            if rest != 0 {
-                let digit = rest % wide;
-                if digit < 0 { digit = -digit; }
-                let at = digit;
-                digits.push(letters.substring(at, at + 1));
-                rest = rest / wide;
-            }
-        }
-        let out = if value < 0 { "-" } else { "" };
-        for index in 0..digits.len() { out = out + digits[digits.len() - 1 - index]; }
-        out
+        if value >= 0 { return to-radix-unsigned(value as u64, base, upper); }
+        // (s64's least has no positive: the magnitude made one less, then one added as a u64)
+        "-" + to-radix-unsigned((-(value + 1)) as u64 + 1, base, upper)
     }
 
     // an unsigned integer in base (2 to 16), its letters upper case where upper (u64's past s64's
@@ -65,18 +50,17 @@ module format {
         if value == 0 { return "0"; }
         let letters = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" };
         let wide = base as u64;
-        let digits: list<string> = [];
+        // the digits, the last first
+        let digits: list<s64> = [];
         let rest = value;
-        for step in 0..64 {
-            if rest != 0 {
-                let at = (rest % wide) as s64;
-                digits.push(letters.substring(at, at + 1));
-                rest = rest / wide;
-            }
+        loop {
+            if rest == 0 { break; }
+            digits.push(letters.byte-at((rest % wide) as s64));
+            rest = rest / wide;
         }
-        let out = "";
-        for index in 0..digits.len() { out = out + digits[digits.len() - 1 - index]; }
-        out
+        let out = buffer.buffer(digits.len());
+        for index in 0..digits.len() { out.push-byte(digits[digits.len() - 1 - index]); }
+        out.to-string()
     }
 
     // a float with digits after the point, rounded

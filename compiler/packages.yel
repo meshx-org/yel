@@ -13,30 +13,24 @@ resource Program {
     packages: map<string, Package>,
     search: list<string>,
     library: string,
-    prelude: map<string, bool>,
+    prelude: set<string>,
     wit-dirs: list<string>,
     wit: map<string, WitPackage>,
     wit-read: bool,
     wit-types: map<string, Type>,
-    wit-done: map<string, bool>,
+    wit-done: set<string>,
     root: Package,
     // what not everyone may name (@(private), @(private="file")), by key: declarations, and
     // modules (their package's prefix and name)
     visibility: map<string, Visibility>,
 }
 
+from "std:fs" include paths;
+
 module packages {
-    // the directory a path is in ("." for none)
-    dir-name: func(path: string) -> string {
-        let length = path.len();
-        for offset in 0..length {
-            if path.byte-at(length - 1 - offset) == 47 {
-                if offset == length - 1 { return "/"; }
-                return path.substring(0, length - 1 - offset);
-            }
-        }
-        "."
-    }
+    // the directory a path is in ("." for none): std:fs's paths.dir-name (tools/lsp's; the
+    // compiler calls that)
+    dir-name: func(path: string) -> string { paths.dir-name(path) }
 
     // a path with its . and x/.. steps taken out (so one package is one path, however it is
     // reached)
@@ -47,7 +41,7 @@ module packages {
         for index in 0..length + 1 {
             if index == length || path.byte-at(index) == 47 {
                 let part = path.substring(start, index);
-                if part == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                if part == ".." && parts.len() > 0 && parts.last() != ".." {
                     parts.pop();
                 }
                 else if part != "." && part != "" { parts.push(part); }
@@ -64,19 +58,7 @@ module packages {
     load-package: async func(prog: Program, path: string, at: string) -> Package {
         let root = at == "";
         let dir = clean-path(path);
-        let pkg: Package = {
-            id: "",
-            version: "",
-            prefix: "",
-            dir: dir,
-            modules: map.new(),
-            private-modules: map.new(),
-            state: 0,
-            wit: false,
-            views: false,
-            views-dom: "",
-            included: !root,
-        };
+        let pkg = new-package(dir, 0, !root);
         prog.packages.set(dir, pkg);
         let files: list<string> = [];
         // (a test file, <name>.test.yel, is its package's only where that package is tested or
@@ -101,26 +83,18 @@ module packages {
             let source = wait diagnostics.read-source(prog.context, file);
             let reading = lower.reader(prog.context, source);
             wait diagnostics.read-embeds(prog.context, file, lower.embedded(reading));
-            reading.scope = {
-                pkg: pkg,
-                module: "",
-                file: file,
-                build: reading.scope.build,
-                includes: map.new(),
-                requests: [],
-                private: "",
-            };
+            reading.scope = file-scope(pkg, file, reading.scope.build);
             lower.declarations(reading, prog.decls);
             scopes.push(reading.scope);
         }
         // (a package with views: the compiler's view-host module too, what they do with the host's
         // dom; once: an editor's next check lists it as one of its files)
-        let host-file = (if wait diagnostics.is-source-dir(prog.context, dir) { dir } else { dir-name(dir) }) + "/yel-view-host.yel";
+        let host-file = (if wait diagnostics.is-source-dir(prog.context, dir) { dir } else { paths.dir-name(dir) }) + "/yel-view-host.yel";
         if pkg.views && !files.contains(host-file) {
             prog.context.overlays.set(host-file, view-host-source(pkg.views-dom));
             let source = wait diagnostics.read-source(prog.context, host-file);
             let reading = lower.reader(prog.context, source);
-            reading.scope = { pkg: pkg, module: "", file: host-file, build: reading.scope.build, includes: map.new(), requests: [], private: "", };
+            reading.scope = file-scope(pkg, host-file, reading.scope.build);
             lower.declarations(reading, prog.decls);
             scopes.push(reading.scope);
         }
@@ -142,6 +116,29 @@ module packages {
         }
         pkg.state = 1;
         pkg
+    }
+
+    // a package at dir, nothing of it read yet (state 0: being loaded, its includes too; 1: loaded)
+    new-package: func(dir: string, state: s64, included: bool) -> Package {
+        {
+            id: "",
+            version: "",
+            prefix: "",
+            dir: dir,
+            modules: map.new(),
+            private-modules: map.new(),
+            state: state,
+            wit: false,
+            views: false,
+            views-dom: "",
+            included: included,
+        }
+    }
+
+    // a file's scope in pkg, at its top level (build: the targets it is built for, "" for every
+    // one): no includes yet, its declarations anyone's who reaches them
+    file-scope: func(pkg: Package, file: string, build: string) -> Scope {
+        { pkg: pkg, module: "", file: file, build: build, includes: map.new(), requests: [], private: "", }
     }
 
     // the view-host module a package with views has (the compiler's, as the file yel-view-host.yel):
@@ -256,8 +253,8 @@ module packages {
         let spec = request.spec;
         let dir = "";
         let id = "";
-        if starts-at(spec, 0, "./") || starts-at(spec, 0, "../") {
-            dir = dir-name(sc.file) + "/" + spec;
+        if spec.starts-with("./") || spec.starts-with("../") {
+            dir = paths.dir-name(sc.file) + "/" + spec;
         } else if find-byte(spec, 58).unwrap-or(-1) > 0 {
             // ns:name, or ns:name/module: looked for as a directory `name` beside this package,
             // then in each -I directory. std:name is the standard library's: a directory of
@@ -268,7 +265,7 @@ module packages {
             let from-std = starts-with(id, "std:");
             let slash = find-byte(id, 47).unwrap-or(-1);
             if slash > 0 {
-                let module-name = id.substring(slash + 1, id.len());
+                let module-name = id.tail(slash + 1);
                 id = id.substring(0, slash);
                 if request.names.len() != 1 || request.names[0] != module-name {
                     diagnostics.report(
@@ -280,7 +277,7 @@ module packages {
                     );
                 }
             }
-            let name = id.substring(find-byte(id, 58).unwrap-or(-1) + 1, id.len());
+            let name = id.tail(find-byte(id, 58).unwrap-or(-1) + 1);
             if from-std && name == "core" {
                 diagnostics.report(
                     prog.context,
@@ -288,9 +285,9 @@ module packages {
                 );
                 return;
             }
-            let dirs: list<string> = if from-std { [prog.library,] } else { [dir-name(pkg.dir),] };
+            let dirs: list<string> = if from-std { [prog.library,] } else { [paths.dir-name(pkg.dir),] };
             if !from-std {
-                for directory in prog.search { dirs.push(directory); }
+                dirs.extend(prog.search);
             }
             // (a directory of that name only where it is that package: a package's folder of
             // its own named ui is not yel:ui, nor the package including it)
@@ -413,8 +410,6 @@ module packages {
         sc.pkg.prefix + sc.module + "." + name
     }
 
-    // every declaration named by its key, and what not everyone may name (a private declaration,
-    // a private module) put in the program's table of visibility
     // yelc test's program: the root package's tests (its @(test) funcs), its own main left out,
     // and a runner of them as main (a source made, not read: parsed into the package as one of its
     // files): each test the runner's arguments name (all, for none) run in a process of its own,
@@ -442,20 +437,12 @@ module packages {
         // (as the package's own files name each: module.name, or name)
         let names = tests.map({ function -> if function.scope.module == "" { function.name } else { "{function.scope.module}.{function.name}" } });
         let lines = if prog.context.test-exports { exported-runner(prog, tests, names) } else { process-runner(tests, names) };
-        let base = if wait diagnostics.is-source-dir(prog.context, root.dir) { root.dir } else { dir-name(root.dir) };
+        let base = if wait diagnostics.is-source-dir(prog.context, root.dir) { root.dir } else { paths.dir-name(root.dir) };
         let path = "{base}/yelc-test-runner.yel";
         prog.context.overlays.set(path, lines.join("\n"));
         let source = wait diagnostics.read-source(prog.context, path);
         let reading = lower.reader(prog.context, source);
-        reading.scope = {
-            pkg: root,
-            module: "",
-            file: path,
-            build: "",
-            includes: map.new(),
-            requests: [],
-            private: "",
-        };
+        reading.scope = file-scope(root, path, "");
         lower.declarations(reading, prog.decls);
         for request in reading.scope.requests { wait include(prog, root, reading.scope, request); }
     }
@@ -535,19 +522,7 @@ module packages {
     // a package of no files (the standard library's tests' runner's, at dir: the library is a
     // package included, not the program's)
     empty-package: func(prog: Program, dir: string) -> Package {
-        let pkg: Package = {
-            id: "",
-            version: "",
-            prefix: "",
-            dir: dir,
-            modules: map.new(),
-            private-modules: map.new(),
-            state: 1,
-            wit: false,
-            views: false,
-            views-dom: "",
-            included: true,
-        };
+        let pkg = new-package(dir, 1, true);
         prog.packages.set(dir, pkg);
         pkg
     }
@@ -556,26 +531,40 @@ module packages {
     snapshot-file: func(function: Func) -> string {
         let file = function.scope.file;
         let slash = file.find-last("/").unwrap-or(-1);
-        let base = file.substring(slash + 1, file.len());
-        let stem = if base.ends-with(".yel") { base.substring(0, base.len() - 4) } else { base };
+        let base = file.tail(slash + 1);
+        let stem = base.strip-suffix(".yel").unwrap-or(base);
         if slash < 0 { "snapshots/{stem}.snap" } else { "{file.substring(0, slash)}/snapshots/{stem}.snap" }
+    }
+
+    // a declaration's name (its key, once key-decls keyed it)
+    declared-name: func(declaration: Decl) -> string {
+        match declaration {
+            func-decl(declared) | extern-decl(declared) | record-decl(declared) | variant-decl(declared)
+                | flags-decl(declared) | resource-decl(declared) | const-decl(declared) | global-decl(declared)
+                | type-decl(declared) => declared.name,
+        }
     }
 
     // where a declaration is declared
     declared-scope: func(declaration: Decl) -> Scope {
         match declaration {
-            func-decl(declared) => declared.scope,
-            extern-decl(declared) => declared.scope,
-            record-decl(declared) => declared.scope,
-            variant-decl(declared) => declared.scope,
-            flags-decl(declared) => declared.scope,
-            resource-decl(declared) => declared.scope,
-            const-decl(declared) => declared.scope,
-            global-decl(declared) => declared.scope,
-            type-decl(declared) => declared.scope,
+            func-decl(declared) | extern-decl(declared) | record-decl(declared) | variant-decl(declared)
+                | flags-decl(declared) | resource-decl(declared) | const-decl(declared) | global-decl(declared)
+                | type-decl(declared) => declared.scope,
         }
     }
 
+    // where a declaration is written
+    declared-span: func(declaration: Decl) -> Span {
+        match declaration {
+            func-decl(declared) | extern-decl(declared) | record-decl(declared) | variant-decl(declared)
+                | flags-decl(declared) | resource-decl(declared) | const-decl(declared) | global-decl(declared)
+                | type-decl(declared) => declared.span,
+        }
+    }
+
+    // every declaration named by its key, and what not everyone may name (a private declaration,
+    // a private module) put in the program's table of visibility
     key-decls: func(prog: Program) {
         let keep = {
             key: string, sc: Scope, span: Span ->
@@ -590,39 +579,9 @@ module packages {
         };
         for declaration in prog.decls {
             match declaration {
-                func-decl(function) => {
-                    function.name = item-key(function.scope, function.name);
-                    keep(function.name, function.scope, function.span);
-                }
-                extern-decl(declared) => {
-                    declared.name = item-key(declared.scope, declared.name);
-                    keep(declared.name, declared.scope, declared.span);
-                }
-                record-decl(declared) => {
-                    declared.name = item-key(declared.scope, declared.name);
-                    keep(declared.name, declared.scope, declared.span);
-                }
-                variant-decl(declared) => {
-                    declared.name = item-key(declared.scope, declared.name);
-                    keep(declared.name, declared.scope, declared.span);
-                }
-                flags-decl(fl) => {
-                    fl.name = item-key(fl.scope, fl.name);
-                    keep(fl.name, fl.scope, fl.span);
-                }
-                resource-decl(declared) => {
-                    declared.name = item-key(declared.scope, declared.name);
-                    keep(declared.name, declared.scope, declared.span);
-                }
-                const-decl(declared) => {
-                    declared.name = item-key(declared.scope, declared.name);
-                    keep(declared.name, declared.scope, declared.span);
-                }
-                global-decl(declared) => {
-                    declared.name = item-key(declared.scope, declared.name);
-                    keep(declared.name, declared.scope, declared.span);
-                }
-                type-decl(declared) => {
+                func-decl(declared) | extern-decl(declared) | record-decl(declared) | variant-decl(declared)
+                    | flags-decl(declared) | resource-decl(declared) | const-decl(declared) | global-decl(declared)
+                    | type-decl(declared) => {
                     declared.name = item-key(declared.scope, declared.name);
                     keep(declared.name, declared.scope, declared.span);
                 }
@@ -690,31 +649,16 @@ module packages {
             );
             return mkey;
         }
-        prog.wit-done.set(mkey, true);
+        prog.wit-done.add(mkey);
         let face = wp.interfaces[iface];
-        let pkg: Package = {
-            id: wp.id,
-            version: wp.version,
-            prefix: wp.id + "/",
-            dir: wp.file,
-            modules: map.new(),
-            private-modules: map.new(),
-            state: 1,
-            wit: true,
-            views: false,
-            views-dom: "",
-            included: true,
-        };
+        let pkg = new-package(wp.file, 1, true);
+        pkg.id = wp.id;
+        pkg.version = wp.version;
+        pkg.prefix = wp.id + "/";
+        pkg.wit = true;
         for name in wp.interfaces.keys() { pkg.modules.set(name, "extern"); }
-        let sc: Scope = {
-            pkg: pkg,
-            module: iface,
-            file: wp.file,
-            build: "",
-            includes: map.new(),
-            requests: [],
-            private: "",
-        };
+        let sc = file-scope(pkg, wp.file, "");
+        sc.module = iface;
         let span: Span = { source: -1, line: 0, col: 0, end-line: 0, end-col: 0, };
         // each name the interface can write: its uses', then its own types
         let names: map<string, Type> = map.new();
@@ -832,7 +776,7 @@ module packages {
                 );
             }
         }
-        for declaration in out { prog.decls.push(declaration); }
+        prog.decls.extend(out);
         mkey
     }
 
@@ -851,10 +795,10 @@ module packages {
     ) {
         let params: list<string> = [];
         let types: list<Type> = [];
-        for parameter in first { params.push(parameter); }
-        for parameter-type in first-types { types.push(parameter-type); }
-        for parameter in function.params { params.push(parameter); }
-        for parameter-type in wit-resolve-all(names, function.types) { types.push(parameter-type); }
+        params.extend(first);
+        types.extend(first-types);
+        params.extend(function.params);
+        types.extend(wit-resolve-all(names, function.types));
         let result = wit-resolve(names, function.result);
         if wit-missing-all(types) || wit-missing(result) { return; }
         out.push(Decl.extern-decl({
@@ -894,7 +838,7 @@ module packages {
         match given {
             named(written) => if names.has(name-text(written)) {
                 names[name-text(written)]
-            } else if starts-at(name-text(written), 0, "!") || starts-at(name-text(written), 0, "~") {
+            } else if unavailable(name-text(written)) {
                 given
             } else {
                 Type.named(intern("!" + name-text(written)))
@@ -909,25 +853,19 @@ module packages {
     }
 
     wit-resolve-all: func(names: map<string, Type>, ts: list<Type>) -> list<Type> {
-        let out: list<Type> = [];
-        for given in ts { out.push(wit-resolve(names, given)); }
-        out
+        ts.map({ given -> wit-resolve(names, given) })
     }
 
     // whether a param's or result's type needs what is not there yet: a name not known
-    wit-missing: func(given: Type) -> bool { wit-missing-inside(given) }
-
-    wit-missing-inside: func(given: Type) -> bool {
+    wit-missing: func(given: Type) -> bool {
         match given {
-            named(written) => starts-at(name-text(written), 0, "!") || starts-at(name-text(written), 0, "~"),
-            _ => any-child(given, wit-missing-inside),
+            named(written) => unavailable(name-text(written)),
+            _ => any-child(given, wit-missing),
         }
     }
 
-    wit-missing-all: func(ts: list<Type>) -> bool {
-        for given in ts {
-            if wit-missing(given) { return true; }
-        }
-        false
-    }
+    wit-missing-all: func(ts: list<Type>) -> bool { ts.any(wit-missing) }
+
+    // whether a WIT type's name is one not there (yet): !name, ~name
+    unavailable: func(name: string) -> bool { name.starts-with("!") || name.starts-with("~") }
 }

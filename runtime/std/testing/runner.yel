@@ -12,7 +12,7 @@ package std:testing@0.1.0;
 
 from "std:process" include process;
 from "std:cli" include environment;
-from "std:filesystem" include types, preopens;
+from "std:fs" include fs;
 
 module runner {
     // what the runner gives the program it starts for one test, before that test's name
@@ -234,54 +234,20 @@ module runner {
     // the text of the file at path (the working directory's, its first preopen), none where there
     // is none (or no directory is granted: a component run with no --dir)
     @(private) read-text: async func(path: string) -> option<string> {
-        let dirs = preopens.get-directories();
-        if dirs.len() == 0 { return none; }
-        let follow = types.path-flags.symlink-follow;
-        let nothing = types.open-flags.create & types.open-flags.directory;
-        match wait dirs[0].0.open-at(follow, path, nothing, types.descriptor-flags.read) {
-            ok(file) => {
-                let (bytes, reading) = file.read-via-stream(0);
-                let text = buffer.buffer(4096);
-                loop {
-                    let chunk = wait streams.read-some(bytes, 65536);
-                    if chunk.len() == 0 { break; }
-                    text.push-bytes(chunk);
-                }
-                let _ = wait reading;
-                file.drop();
-                some(text.to-string())
-            }
+        match wait fs.read-text(path) {
+            ok(content) => some(content),
             err(_) => none,
         }
     }
 
     // text written to the file at path (made, or emptied first): whether it was
-    @(private) write-text: async func(path: string, text: string) -> bool {
-        let dirs = preopens.get-directories();
-        if dirs.len() == 0 { return false; }
-        let fresh = types.open-flags.create | types.open-flags.truncate;
-        match wait dirs[0].0.open-at(types.path-flags.symlink-follow, path, fresh, types.descriptor-flags.write) {
-            ok(file) => {
-                let (bytes, out): tuple<stream<u8>, writer<u8>> = streams.stream-pair(65536);
-                let written = file.write-via-stream(bytes, 0);
-                wait out.write-all(text.bytes());
-                out.close();
-                let done = wait written;
-                file.drop();
-                match done {
-                    ok(_) => true,
-                    err(_) => false,
-                }
-            }
-            err(_) => false,
-        }
+    @(private) write-text: async func(path: string, content: string) -> bool {
+        (wait fs.write-text(path, content)).is-ok()
     }
 
     // a directory made where there is none (one that is there is left as it is)
     @(private) make-directory: async func(path: string) {
-        let dirs = preopens.get-directories();
-        if dirs.len() == 0 { return; }
-        let _ = wait dirs[0].0.create-directory-at(path);
+        let _ = wait fs.make-dirs(path);
     }
 
     // how many ran and failed, told: the runner's exit status (1 where any failed). A process

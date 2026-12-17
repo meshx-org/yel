@@ -1,0 +1,41 @@
+// inline.yel, tested (yelc test compiler): a func's body as inlining copies it into its caller
+// (opt.clone-body), on a program built as IR (analysis.lower)
+
+from "std:testing" include expect;
+
+module inline-tests {
+    // each statement copied is where the callee's was (what -g's line info reads): not nowhere
+    @(test) a-copy-keeps-where-it-is-written: async func() {
+        let lowered = wait lowering.built(c"
+            record Point { x: s64, y: s64, }
+
+            made: func(x: s64) -> Point {
+                let y = x + 1;
+                { x: x, y: y, }
+            }
+
+            main: func() {
+                let p = made(1);
+            }
+        ");
+        let made = lowering.func-named(lowered, "made");
+        // (a return becomes a break out of the block it is copied into: made here, nowhere)
+        let written: list<s64> = [];
+        for statement in made.body {
+            match statement.kind {
+                return(_) => {}
+                _ => written.push(statement.span.line),
+            }
+        }
+        let cloning: Clone = { base: 0, lbase: 0, exit: 0, dest: -1, };
+        let copied: list<s64> = [];
+        for statement in opt.clone-body(cloning, made.body) {
+            match statement.kind {
+                break(_) => {}
+                _ => copied.push(statement.span.line),
+            }
+        }
+        expect.holds(written.any({ line -> line > 0 }));
+        expect.equal(copied, written);
+    }
+}

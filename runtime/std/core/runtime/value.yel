@@ -31,10 +31,16 @@ module value {
     // the T held at an address ($1 its C type)
     @c(name = "(*($1 *)(uintptr_t)($4))") load-at: extern func<T>(at: s64) -> T;
 
-    // a list's length and its items' address; a map's length
+    // a list's length and its items' address
     @c(name = "((int32_t)((const ylist *)(uintptr_t)($1))->len)") list-length: extern func(list: s64) -> s32;
     @c(name = "((int64_t)(uintptr_t)((const ylist *)(uintptr_t)($1))->items)") list-items: extern func(list: s64) -> s64;
-    @c(name = "((int32_t)((const ymap *)(uintptr_t)($1))->len)") map-length: extern func(map: s64) -> s32;
+
+    // a map's entries: how many were made (in the order their keys were first set), an entry's hash
+    // (0: removed), and where its keys and its values are (an entry's a key's or value's size apart)
+    @c(name = "((int64_t)((const ymap *)(uintptr_t)($1))->used)") map-entry-count: extern func(map: s64) -> s64;
+    @c(name = "(((const ymap *)(uintptr_t)($1))->hashes[($2)])") map-entry-hash: extern func(map: s64, entry: s64) -> u64;
+    @c(name = "((int64_t)(uintptr_t)((const ymap *)(uintptr_t)($1))->keys)") map-keys: extern func(map: s64) -> s64;
+    @c(name = "((int64_t)(uintptr_t)((const ymap *)(uintptr_t)($1))->values)") map-values: extern func(map: s64) -> s64;
 
     // equal bytes; a hash's bits mixed, two hashes mixed, a string's hash (the runtime's)
     @c(name = "y_hash_bits($1)") hash-bits: extern func(bits: u64) -> u64;
@@ -84,7 +90,7 @@ module value {
             }
             map-value => {
                 let map: s64 = load-at(at);
-                out.push("map({map-length(map)})");
+                write-map(out, desc, map);
             }
             func-value => out.push("<func>"),
             future-value => out.push("<future>"),
@@ -150,6 +156,26 @@ module value {
             }
             handle-value => out.push("{part-name(desc, 0)}#{load-integer(at, 4, false)}"),
         }
+    }
+
+    // a map as WAVE writes one: its entries, in the order their keys were first set ({"a": 1}, {})
+    write-map: func(out: buffer, desc: s64, map: s64) {
+        let key = type-part(desc, 0);
+        let item = type-part(desc, 1);
+        let keys = map-keys(map);
+        let values = map-values(map);
+        let first = true;
+        out.push("\{");
+        for entry in 0..map-entry-count(map) {
+            if map-entry-hash(map, entry) != 0 {
+                if !first { out.push(", "); }
+                first = false;
+                write-value(out, key, keys + entry * type-size(key), false);
+                out.push(": ");
+                write-value(out, item, values + entry * type-size(item), false);
+            }
+        }
+        out.push("\}");
     }
 
     // a list's or fixed-length list's items: [1, 2]

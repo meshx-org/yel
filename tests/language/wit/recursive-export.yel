@@ -1,0 +1,12 @@
+// ---
+// description: does not compile: a variant that holds itself cannot cross WIT, which has no recursive types (said, not a crash)
+// features: [wit]
+// negative: compile
+// error: 10:5: Tree holds itself, so it cannot cross WIT, which has no recursive types
+// error: 11:5: Tree holds itself, so it cannot cross WIT, which has no recursive types
+// ---
+module api {
+    variant Tree { leaf(s32), node(tuple<Tree, Tree>), }
+    size: func(t: Tree) -> s32 { match t { leaf(_) => 1, node(_) => 2, } }
+    nested: func() -> option<list<Tree>> { none }
+}

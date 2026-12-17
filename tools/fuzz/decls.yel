@@ -271,7 +271,7 @@ module decls {
                     call = "wait {call}";
                 } else {
                     let future = gen.fresh(g, "fut");
-                    g.pending[g.pending.len() - 1].push("let {future} = start {call};");
+                    g.pending.last().push("let {future} = start {call};");
                     call = "wait {future}";
                 }
             }

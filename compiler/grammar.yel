@@ -72,7 +72,7 @@ module grammar {
         let green = tree.finish-file(parsing.tree);
         if !context.exits { context.trees.set(source, green); }
         match context.cache {
-            some(cache) => cache.files.set(path, { text: text, green: green, errors: context.errors.slice(before, context.errors.len()), source: source, }),
+            some(cache) => cache.files.set(path, { text: text, green: green, errors: context.errors.tail(before), source: source, }),
             none => {}
         }
         green
@@ -134,7 +134,7 @@ module grammar {
     // the token o units past the next (a string's: its start), the end of the file's past the last
     tok: func(parsing: Grammar, offset: s64) -> Token {
         let at = unit-at(parsing, offset);
-        if at >= parsing.toks.len() { return parsing.toks[parsing.toks.len() - 1]; }
+        if at >= parsing.toks.len() { return parsing.toks.last(); }
         if at < 0 { return parsing.toks[0]; }
         parsing.toks[at]
     }
@@ -143,10 +143,7 @@ module grammar {
     @(private) unit-at: func(parsing: Grammar, offset: s64) -> s64 {
         if offset < 0 { return parsing.pos + offset; }
         let at = parsing.pos;
-        for step in 0..offset {
-            if at >= parsing.toks.len() - 1 { return parsing.toks.len() - 1; }
-            at = parsing.next-unit[at];
-        }
+        for step in 0..offset { at = unit-after(parsing, at); }
         at
     }
 
@@ -209,17 +206,26 @@ module grammar {
     // the index of the unit at o, within the tokens (the end of the file's past them)
     @(private) index-at: func(parsing: Grammar, offset: s64) -> s64 {
         let at = if offset == 0 { parsing.pos } else { unit-at(parsing, offset) };
-        if at >= parsing.toks.len() { parsing.toks.len() - 1 } else if at < 0 { 0 } else { at }
+        number.clamp(at, 0, parsing.toks.len() - 1)
     }
 
     // whether the unit at o is the operator or name v (a name written %name is never the keyword
     // of its word)
     at-off: func(parsing: Grammar, word: string, offset: s64) -> bool {
-        let at = index-at(parsing, offset);
-        let kind = parsing.kinds[at];
+        word-at(parsing, index-at(parsing, offset), word)
+    }
+
+    // whether the token at index is the operator or name v
+    @(private) word-at: func(parsing: Grammar, index: s64, word: string) -> bool {
+        let kind = parsing.kinds[index];
         // (not a char: '!' is no !)
         (kind == TokenKind.id || kind == TokenKind.op || kind == TokenKind.float || kind == TokenKind.regex)
-            && !parsing.escaped[at] && parsing.texts[at] == word
+            && !parsing.escaped[index] && parsing.texts[index] == word
+    }
+
+    // the index of the unit after the one at index (the end of the file's: itself)
+    @(private) unit-after: func(parsing: Grammar, index: s64) -> s64 {
+        if index >= parsing.toks.len() - 1 { parsing.toks.len() - 1 } else { parsing.next-unit[index] }
     }
 
     at: func(parsing: Grammar, word: string) -> bool { at-off(parsing, word, 0) }
@@ -262,9 +268,13 @@ module grammar {
             fail(parsing, message);
             return;
         }
+        fail-at(parsing, just-past(parsing), message);
+    }
+
+    // where a missing token goes: the character just past the last token taken
+    @(private) just-past: func(parsing: Grammar) -> Span {
         let last = tok(parsing, -1).span;
-        let at: Span = { source: last.source, line: last.end-line, col: last.end-col, end-line: last.end-line, end-col: last.end-col + 1, };
-        fail-at(parsing, at, message);
+        { source: last.source, line: last.end-line, col: last.end-col, end-line: last.end-line, end-col: last.end-col + 1, }
     }
 
     // an error told with the parse going on (not recovering): what comes after still parses
@@ -311,17 +321,17 @@ module grammar {
                 let opener = if token.text == "\}" { "\{" } else if token.text == ")" { "(" } else { "[" };
                 // the brackets it closes past, left open, given up
                 loop {
-                    if open.len() == 0 || open[open.len() - 1] == opener { break; }
+                    if open.len() == 0 || open.last() == opener { break; }
                     open.pop();
                 }
                 if open.len() == 0 {
                     // the holder's: left for it
-                    return if index >= parsing.pos { index } else { parsing.pos };
+                    return number.max(index, parsing.pos);
                 }
                 open.pop();
                 if open.len() == 0 && token.text == "\}" && index + 1 >= parsing.pos {
                     let after = parsing.next-unit[index];
-                    let following = if after < parsing.toks.len() { parsing.toks[after] } else { parsing.toks[parsing.toks.len() - 1] };
+                    let following = if after < parsing.toks.len() { parsing.toks[after] } else { parsing.toks.last() };
                     // if … { } else { }: the else is the statement's too; a ; after it, taken
                     if following.kind == TokenKind.op && following.text == ";" { return parsing.next-unit[after]; }
                     if !(following.kind == TokenKind.id && following.text == "else") { return after; }
@@ -343,6 +353,20 @@ module grammar {
         advance(parsing);
     }
 
+    // items up to close (a list's, a call's arguments, a record's fields), each item's then a ,
+    // (none needed before close): whether close was met (and taken), not the tokens running out
+    items-until: func(parsing: Grammar, close: string, item: func()) -> bool {
+        for step in parsing.pos..parsing.toks.len() {
+            if at(parsing, close) {
+                advance(parsing);
+                return true;
+            }
+            item();
+            if !at(parsing, close) { expect(parsing, ","); }
+        }
+        false
+    }
+
     // a name taken (its text): never a directive, nor a keyword but written %name (a case's name
     // before a ( and a member's after a . may be one: Kind.return(x))
     name: func(parsing: Grammar) -> string {
@@ -357,8 +381,7 @@ module grammar {
 
     // whether a word is one of yel's keywords (never a name, but written %name)
     is-keyword: func(word: string) -> bool {
-        word == "if" || word == "else" || word == "match" || word == "for" || word == "in" || word == "return"
-            || word == "break" || word == "continue" || word == "let" || word == "as" || word == "is"
+        word is "if" | "else" | "match" | "for" | "in" | "return" | "break" | "continue" | "let" | "as" | "is"
     }
 
     // ================================================================ types
@@ -391,10 +414,7 @@ module grammar {
     // of them (1..=9), (), { field: T }, or a type named (with its arguments)
     type-member: func(parsing: Grammar) {
         let begun = mark(parsing);
-        if is-kind(parsing, 0, TokenKind.int) || is-kind(parsing, 0, TokenKind.float)
-            || is-string(parsing, 0) || is-kind(parsing, 0, TokenKind.char) || at(parsing, "-")
-            && (is-kind(parsing, 1, TokenKind.int) || is-kind(parsing, 1, TokenKind.float)) || at(parsing, "true")
-            || at(parsing, "false") {
+        if literal-ahead(parsing) || at(parsing, "true") || at(parsing, "false") {
             let written = tok(parsing, 0);
             let first = unary(parsing);
             if at(parsing, "..=") || at(parsing, "..") {
@@ -418,18 +438,13 @@ module grammar {
         // { x: s32, y: string }: an anonymous record
         if at(parsing, "\{") {
             advance(parsing);
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, "\}") {
-                    advance(parsing);
-                    break;
-                }
+            items-until(parsing, "\}", {
                 let field = mark(parsing);
                 name(parsing);
                 expect(parsing, ":");
                 parse-type(parsing);
                 wrap(parsing, field, NodeKind.record-type-field);
-                if !at(parsing, "\}") { expect(parsing, ","); }
-            }
+            });
             wrap(parsing, begun, NodeKind.record-type);
             return;
         }
@@ -441,12 +456,7 @@ module grammar {
         // func(T, U) -> R
         if dotted == "func" && at(parsing, "(") {
             advance(parsing);
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, ")") { break; }
-                parse-type(parsing);
-                if !at(parsing, ")") { expect(parsing, ","); }
-            }
-            expect(parsing, ")");
+            if !items-until(parsing, ")", { parse-type(parsing); }) { expect(parsing, ")"); }
             if at(parsing, "->") {
                 advance(parsing);
                 parse-type(parsing);
@@ -454,12 +464,20 @@ module grammar {
             wrap(parsing, begun, NodeKind.func-type);
             return;
         }
-        if dotted == "map" || dotted == "set" || dotted == "list" || dotted == "option" || dotted == "future" || dotted == "seq" || dotted == "stream"
-            || dotted == "writer" || dotted == "tuple" || dotted == "result" {
+        if dotted is "map" | "set" | "list" | "option" | "future" | "seq" | "stream" | "writer" | "tuple"
+            | "result" {
             type-args(parsing, dotted);
         }
         if dotted == "_" { fail(parsing, "_ is only a result's absent payload"); }
         wrap(parsing, begun, NodeKind.named-type);
+    }
+
+    // whether a number, a string or a char starts here (- before a number too): a literal type's
+    // or a literal pattern's
+    literal-ahead: func(parsing: Grammar) -> bool {
+        let kind = parsing.kinds[parsing.pos];
+        kind == TokenKind.int || kind == TokenKind.float || kind == TokenKind.string-start
+            || kind == TokenKind.char || at(parsing, "-") && (is-kind(parsing, 1, TokenKind.int) || is-kind(parsing, 1, TokenKind.float))
     }
 
     // a type's arguments, as its name takes them: map<K, V>, set<T>, list<T> (list<T, N>,
@@ -477,16 +495,11 @@ module grammar {
         } else if written == "tuple" {
             expect(parsing, "<");
             let items = 0;
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, ">") {
-                    advance(parsing);
-                    if items == 0 { fail(parsing, "a tuple needs a type (no value's type is ())"); }
-                    break;
-                }
+            let closed = items-until(parsing, ">", {
                 parse-type(parsing);
                 items += 1;
-                if !at(parsing, ">") { expect(parsing, ","); }
-            }
+            });
+            if closed && items == 0 { fail(parsing, "a tuple needs a type (no value's type is ())"); }
         } else if written == "result" {
             if at(parsing, "<") {
                 advance(parsing);
@@ -588,10 +601,7 @@ module grammar {
             wrap(parsing, begun, NodeKind.let-pattern);
             return;
         }
-        if is-kind(parsing, 0, TokenKind.int) || is-kind(parsing, 0, TokenKind.float)
-            || is-string(parsing, 0) || is-kind(parsing, 0, TokenKind.char) || at(parsing, "-") && (
-            is-kind(parsing, 1, TokenKind.int) || is-kind(parsing, 1, TokenKind.float)
-        ) {
+        if literal-ahead(parsing) {
             unary(parsing);
             if at(parsing, "..=") || at(parsing, "..") {
                 advance(parsing);
@@ -675,9 +685,9 @@ module grammar {
     // the node the parser finished last (an expression just parsed: what follows it may depend on
     // what it is)
     last-node: func(parsing: Grammar) -> option<GreenNode> {
-        let holder = parsing.tree.open[parsing.tree.open.len() - 1];
+        let holder = parsing.tree.open.last();
         if holder.children.len() == 0 { return none; }
-        match holder.children[holder.children.len() - 1] {
+        match holder.children.last() {
             node(inner) => some(inner),
             token(_) => none,
         }
@@ -722,35 +732,36 @@ module grammar {
     // ================================================================ blocks and statements
 
     // whether a { opens a closure literal: its params (names, each with a type or not, between
-    // commas) and then -> (a record literal's name: value never reaches one)
+    // commas) and then -> (a record literal's name: value never reaches one). (Walked unit by unit:
+    // at-off counts its offset from the next unit each time)
     closure-ahead: func(parsing: Grammar) -> bool {
         if at-off(parsing, "->", 1) { return true; }
-        let ahead = 1;
+        let index = index-at(parsing, 1);
         for step in 0..parsing.toks.len() {
-            if !is-kind(parsing, ahead, TokenKind.id) { return false; }
-            ahead += 1;
-            if at-off(parsing, ":", ahead) {
-                ahead += 1;
+            if parsing.kinds[index] != TokenKind.id { return false; }
+            index = unit-after(parsing, index);
+            if word-at(parsing, index, ":") {
+                index = unit-after(parsing, index);
                 let depth = 0;
                 let braces = 0;
                 for skip in 0..parsing.toks.len() {
-                    if depth == 0 && braces == 0 && (at-off(parsing, ",", ahead) || at-off(parsing, "->", ahead)) { break; }
-                    if at-off(parsing, "\{", ahead) { braces += 1; }
-                    if at-off(parsing, "\}", ahead) {
+                    if depth == 0 && braces == 0 && (word-at(parsing, index, ",") || word-at(parsing, index, "->")) { break; }
+                    if word-at(parsing, index, "\{") { braces += 1; }
+                    if word-at(parsing, index, "\}") {
                         if braces == 0 { return false; }
                         braces -= 1;
                     }
-                    if at-off(parsing, "(", ahead) || at-off(parsing, "<", ahead) || at-off(parsing, "[", ahead) { depth += 1; }
-                    if at-off(parsing, ")", ahead) || at-off(parsing, ">", ahead) || at-off(parsing, "]", ahead) { depth -= 1; }
-                    if at-off(parsing, ";", ahead) || at-off(parsing, "=", ahead) || depth < 0 || is-kind(parsing, ahead, TokenKind.eof) {
+                    if word-at(parsing, index, "(") || word-at(parsing, index, "<") || word-at(parsing, index, "[") { depth += 1; }
+                    if word-at(parsing, index, ")") || word-at(parsing, index, ">") || word-at(parsing, index, "]") { depth -= 1; }
+                    if word-at(parsing, index, ";") || word-at(parsing, index, "=") || depth < 0 || parsing.kinds[index] == TokenKind.eof {
                         return false;
                     }
-                    ahead += 1;
+                    index = unit-after(parsing, index);
                 }
             }
-            if at-off(parsing, "->", ahead) { return true; }
-            if !at-off(parsing, ",", ahead) { return false; }
-            ahead += 1;
+            if word-at(parsing, index, "->") { return true; }
+            if !word-at(parsing, index, ",") { return false; }
+            index = unit-after(parsing, index);
         }
         false
     }
@@ -758,8 +769,7 @@ module grammar {
     // { params -> body }: a closure literal (its body a block's, without its {)
     closure: func(parsing: Grammar) {
         expect(parsing, "\{");
-        for step in parsing.pos..parsing.toks.len() {
-            if at(parsing, "->") { break; }
+        let arrow = items-until(parsing, "->", {
             let param = mark(parsing);
             name(parsing);
             if at(parsing, ":") {
@@ -767,9 +777,8 @@ module grammar {
                 parse-type(parsing);
             }
             wrap(parsing, param, NodeKind.closure-param);
-            if !at(parsing, "->") { expect(parsing, ","); }
-        }
-        expect(parsing, "->");
+        });
+        if !arrow { expect(parsing, "->"); }
         block-rest(parsing);
     }
 
@@ -797,8 +806,7 @@ module grammar {
     // line) is told, and the statement taken as ended there: nothing is passed over
     end-statement: func(parsing: Grammar) {
         if !at(parsing, ";") && next-line-statement(parsing) {
-            let last = tok(parsing, -1).span;
-            tell(parsing, { source: last.source, line: last.end-line, col: last.end-col, end-line: last.end-line, end-col: last.end-col + 1, }, "expected ';', found {found(parsing)}");
+            tell(parsing, just-past(parsing), "expected ';', found {found(parsing)}");
             return;
         }
         expect(parsing, ";");
@@ -1050,18 +1058,16 @@ module grammar {
             advance(parsing);
             if at(parsing, "\{") {
                 advance(parsing);
-                for step in parsing.pos..parsing.toks.len() {
-                    if at(parsing, "\}") {
-                        advance(parsing);
-                        wrap(parsing, begun, NodeKind.wait-expr);
-                        return NodeKind.wait-expr;
-                    }
+                let closed = items-until(parsing, "\}", {
                     let field = mark(parsing);
                     name(parsing);
                     expect(parsing, ":");
                     expr(parsing);
                     wrap(parsing, field, NodeKind.wait-field);
-                    if !at(parsing, "\}") { expect(parsing, ","); }
+                });
+                if closed {
+                    wrap(parsing, begun, NodeKind.wait-expr);
+                    return NodeKind.wait-expr;
                 }
             }
             postfix(parsing);
@@ -1086,14 +1092,7 @@ module grammar {
     call-args: func(parsing: Grammar) {
         let begun = mark(parsing);
         expect(parsing, "(");
-        for step in parsing.pos..parsing.toks.len() {
-            if at(parsing, ")") {
-                advance(parsing);
-                break;
-            }
-            expr(parsing);
-            if !at(parsing, ")") { expect(parsing, ","); }
-        }
+        items-until(parsing, ")", { expr(parsing); });
         wrap(parsing, begun, NodeKind.arg-list);
     }
 
@@ -1197,27 +1196,13 @@ module grammar {
                 return;
             }
             expect(parsing, ",");
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, ")") {
-                    advance(parsing);
-                    break;
-                }
-                expr(parsing);
-                if !at(parsing, ")") { expect(parsing, ","); }
-            }
+            items-until(parsing, ")", { expr(parsing); });
             wrap(parsing, begun, NodeKind.tuple-expr);
             return;
         }
         if at(parsing, "[") {
             advance(parsing);
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, "]") {
-                    advance(parsing);
-                    break;
-                }
-                expr(parsing);
-                if !at(parsing, "]") { expect(parsing, ","); }
-            }
+            items-until(parsing, "]", { expr(parsing); });
             wrap(parsing, begun, NodeKind.list-expr);
             return;
         }
@@ -1241,18 +1226,13 @@ module grammar {
         // a record literal: { name: value, ... } (any other { is a block)
         if at(parsing, "\{") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, ":", 2) {
             advance(parsing);
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, "\}") {
-                    advance(parsing);
-                    break;
-                }
+            items-until(parsing, "\}", {
                 let field = mark(parsing);
                 name(parsing);
                 expect(parsing, ":");
                 expr(parsing);
                 wrap(parsing, field, NodeKind.record-field);
-                if !at(parsing, "\}") { expect(parsing, ","); }
-            }
+            });
             wrap(parsing, begun, NodeKind.record-expr);
             return;
         }
@@ -1272,9 +1252,11 @@ module grammar {
                     expr(parsing);
                 }
                 expect(parsing, "=>");
-                // a block; a { that opens a record literal or a closure is an expression's
-                let literal = is-kind(parsing, 1, TokenKind.id) && at-off(parsing, ":", 2) || closure-ahead(parsing);
-                if at(parsing, "\{") && !literal { block(parsing); } else { expr(parsing); }
+                // a block; a { that opens a record literal or a closure is an expression's (looked
+                // for only after a {)
+                let opens-block = at(parsing, "\{")
+                    && !(is-kind(parsing, 1, TokenKind.id) && at-off(parsing, ":", 2) || closure-ahead(parsing));
+                if opens-block { block(parsing); } else { expr(parsing); }
                 if at(parsing, ",") { advance(parsing); }
                 wrap(parsing, arm, NodeKind.match-arm);
             }
@@ -1325,9 +1307,8 @@ module grammar {
         loop {
             if end >= parsing.toks.len() - 1 { break; }
             let token = parsing.toks[end];
-            if token.kind == TokenKind.interp-end || token.kind == TokenKind.string-end && parsing.next-unit[end] == end + 1 && false { break; }
-            if token.kind == TokenKind.op && token.text == ":" && end + 1 < parsing.toks.len() && parsing.toks[end + 1].kind == TokenKind.format-spec { break; }
             if token.kind == TokenKind.interp-end { break; }
+            if token.kind == TokenKind.op && token.text == ":" && end + 1 < parsing.toks.len() && parsing.toks[end + 1].kind == TokenKind.format-spec { break; }
             end = parsing.next-unit[end];
         }
         let code-end = if end < parsing.toks.len() { parsing.toks[end].start } else { opening.end };
@@ -1376,7 +1357,7 @@ module grammar {
         let index = 0;
         loop {
             if index >= raw.len() { break; }
-            if raw.byte-at(index) == 92 {
+            if raw.byte-at(index) == BACKSLASH {
                 index += escape-checked(parsing, token, index);
             } else {
                 index += 1;
@@ -1388,12 +1369,19 @@ module grammar {
     @(private) escape-checked: func(parsing: Grammar, token: Token, at: s64) -> s64 {
         let raw = token.text;
         let escaped = raw.byte-at(at + 1);
-        if escaped == 110 || escaped == 116 || escaped == 114 || escaped == 48 || escaped == 92 || escaped == 34 || escaped == 39 || escaped == 123 || escaped == 125 { return 2; }
-        if escaped == 117 && raw.byte-at(at + 2) == 123 {
+        match escaped {
+            // n t r 0 \ " ' { }
+            110 | 116 | 114 | DIGIT-ZERO | BACKSLASH | QUOTE | APOSTROPHE | OPEN-BRACE | CLOSE-BRACE => {
+                return 2;
+            }
+            _ => {}
+        }
+        // u{
+        if escaped == 117 && raw.byte-at(at + 2) == OPEN-BRACE {
             let code = 0;
             for index in at + 3..raw.len() {
                 let digit = raw.byte-at(index);
-                if digit == 125 {
+                if digit == CLOSE-BRACE {
                     if index == at + 3 || code > 1114111 || (code >= 55296 && code <= 57343) {
                         raw-fail(parsing, token, at, "\\u\{...\} needs a Unicode scalar value");
                     }
@@ -1424,22 +1412,17 @@ module grammar {
             kind: token.kind,
             text: raw,
             span: { source: token.span.source, line: token.span.line, col: token.span.col + 1, end-line: token.span.end-line, end-col: token.span.end-col, },
-            indent: -1,
-            template: false,
             start: token.start + 1,
             end: token.end,
             escaped: false,
         };
         let length = raw.len();
-        let width = 0;
-        if length > 0 && raw.byte-at(0) == 92 {
+        if length > 0 && raw.byte-at(0) == BACKSLASH {
             let taken = escape-checked(parsing, inner, 0);
             if taken != length { raw-fail(parsing, inner, 0, "a char is one character"); }
             return;
         }
-        let byte = if length > 0 { raw.byte-at(0) } else { 0 };
-        width = if byte < 128 { 1 } else if byte >= 240 { 4 } else if byte >= 224 { 3 } else { 2 };
-        if length == 0 || length != width { raw-fail(parsing, inner, 0, "a char is one character"); }
+        if length == 0 || length != char-width(raw.byte-at(0)) { raw-fail(parsing, inner, 0, "a char is one character"); }
     }
 
     // ================================================================ declarations
@@ -1462,92 +1445,18 @@ module grammar {
     declaration: func(parsing: Grammar) -> NodeKind {
         // @(private), @(private="file"), @(observable), @(test), @(context), @(container),
         // @(container(Part, …)), @(base): one or several
-        if at(parsing, "@") && at-off(parsing, "(", 1) {
-            let attribute = mark(parsing);
-            advance(parsing);
-            advance(parsing);
-            let observable = false;
-            let in-context = false;
-            let container = false;
-            loop {
-                if at(parsing, "private") {
-                    advance(parsing);
-                    if at(parsing, "=") {
-                        advance(parsing);
-                        if !is-string(parsing, 0) { fail(parsing, "expected @(private=\"file\")"); }
-                        let taken = next(parsing);
-                        if taken != "file" { fail(parsing, "@(private=\"{taken}\"): private is the package's (@(private)) or the file's (@(private=\"file\"))"); }
-                    }
-                } else if at(parsing, "observable") {
-                    advance(parsing);
-                    observable = true;
-                } else if at(parsing, "test") {
-                    advance(parsing);
-                } else if at(parsing, "context") {
-                    advance(parsing);
-                    in-context = true;
-                } else if at(parsing, "container") {
-                    advance(parsing);
-                    container = true;
-                    // (container(Tab, …): the parts it holds, no others; a comma after the last)
-                    if at(parsing, "(") {
-                        advance(parsing);
-                        loop {
-                            let _ = name(parsing);
-                            if !at(parsing, ",") { break; }
-                            advance(parsing);
-                            if at(parsing, ")") { break; }
-                        }
-                        expect(parsing, ")");
-                    }
-                } else if at(parsing, "base") {
-                    advance(parsing);
-                    container = true;
-                } else {
-                    fail(parsing, "an attribute @(...) is @(private), @(private=\"file\"), @(observable), @(test), @(context), @(container) or @(base)");
-                    wrap(parsing, attribute, NodeKind.attribute);
-                    return NodeKind.error;
-                }
-                if !at(parsing, ",") { break; }
-                advance(parsing);
-            }
-            expect(parsing, ")");
-            wrap(parsing, attribute, NodeKind.attribute);
-            if observable && !at(parsing, "resource") && !at(parsing, "@") && !at(parsing, "record") {
-                fail(parsing, "@(observable) goes on a resource: it tells who reads and writes its fields");
-                return NodeKind.error;
-            }
-            let outer-observable = parsing.observable;
-            parsing.observable = outer-observable || observable;
-            if in-context && !at(parsing, "let") && !at(parsing, "@") {
-                fail(parsing, "@(context) goes on a global (let name: T;): each task's own value of it");
-                return NodeKind.error;
-            }
-            let outer-context = parsing.in-context;
-            parsing.in-context = outer-context || in-context;
-            if container && !at(parsing, "widget") && !at(parsing, "@") {
-                fail(parsing, "@(container) and @(base) go on a widget (widget Name \{ … \})");
-                return NodeKind.error;
-            }
-            let outer-container = parsing.container;
-            parsing.container = outer-container || container;
-            let kind = declaration(parsing);
-            parsing.observable = outer-observable;
-            parsing.in-context = outer-context;
-            parsing.container = outer-container;
-            return kind;
-        }
+        if at(parsing, "@") && at-off(parsing, "(", 1) { return attributed-declaration(parsing); }
         // name: … (a func, in member syntax): a declaration of that name, whatever word it is
-        let named = is-kind(parsing, 0, TokenKind.id) && at-off(parsing, ":", 1);
+        if is-kind(parsing, 0, TokenKind.id) && at-off(parsing, ":", 1) { return func-item(parsing); }
         // package ns:name@version;
-        if !named && at(parsing, "package") && is-kind(parsing, 1, TokenKind.id) && !at-off(parsing, ":", 1) {
+        if at(parsing, "package") && is-kind(parsing, 1, TokenKind.id) {
             advance(parsing);
             let _ = package-id(parsing);
             if parsing.module != "" { fail(parsing, "a package is named at the top of a file, not in a module"); }
             return NodeKind.package-decl;
         }
         // from "<package>" include a, b as c;
-        if !named && at(parsing, "from") && is-string(parsing, 1) {
+        if at(parsing, "from") && is-string(parsing, 1) {
             if parsing.module != "" { fail(parsing, "an include goes at the top of a file, not in a module"); }
             advance(parsing);
             advance(parsing);
@@ -1555,80 +1464,30 @@ module grammar {
             include-names(parsing);
             return NodeKind.include-decl;
         }
-        if !named && at(parsing, "extern") && at-off(parsing, "module", 1) {
+        if at(parsing, "extern") && at-off(parsing, "module", 1) {
             fail(parsing, "extern module, an interface the host implements, comes with WIT imports");
         }
         // module name { ... }: one layer
-        if !named && at(parsing, "module") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "\{", 2) {
-            if parsing.module != "" { fail(parsing, "module {parsing.module} holds a module: modules are one layer"); }
-            advance(parsing);
-            let module-name = name(parsing);
-            expect(parsing, "\{");
-            let outer = parsing.module;
-            parsing.module = module-name;
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, "\}") {
-                    advance(parsing);
-                    parsing.module = outer;
-                    return NodeKind.module-decl;
-                }
-                if is-kind(parsing, 0, TokenKind.eof) {
-                    fail(parsing, "module {module-name} is not closed");
-                    parsing.module = outer;
-                    return NodeKind.module-decl;
-                }
-                recovering-declaration(parsing);
-            }
-            parsing.module = outer;
-            return NodeKind.module-decl;
+        if at(parsing, "module") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "\{", 2) {
+            return module-declaration(parsing);
         }
         // view Name { fields; its element }
-        if !named && at(parsing, "view") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "\{", 2) {
+        if at(parsing, "view") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "\{", 2) {
             view-decl(parsing, false);
             return NodeKind.view-decl;
         }
         // widget Name { attributes; events }: an element the host draws (@(container): one that
         // takes items); widget Name: Base, … { … }: with its bases' too
-        if !named && at(parsing, "widget") && is-kind(parsing, 1, TokenKind.id) && (at-off(parsing, "\{", 2) || at-off(parsing, ":", 2)) {
+        if at(parsing, "widget") && is-kind(parsing, 1, TokenKind.id) && (at-off(parsing, "\{", 2) || at-off(parsing, ":", 2)) {
             view-decl(parsing, true);
             return NodeKind.widget-decl;
         }
         // record Name { fields }, resource Name { fields }
-        if !named && (at(parsing, "record") || (at(parsing, "resource") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "\{", 2))) {
-            let value = at(parsing, "record");
-            let observable = parsing.observable;
-            parsing.observable = false;
-            if observable && value {
-                fail(parsing, "@(observable) goes on a resource: a record is a value, copied where it goes, so no one sees it change");
-            }
-            advance(parsing);
-            let rname = name(parsing);
-            expect(parsing, "\{");
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, "\}") {
-                    advance(parsing);
-                    return NodeKind.record-decl;
-                }
-                let field = mark(parsing);
-                // @(ignored): a field of an observable resource no one is told of
-                if at(parsing, "@") && at-off(parsing, "(", 1) {
-                    advance(parsing);
-                    advance(parsing);
-                    if !at(parsing, "ignored") { fail(parsing, "a field's attribute is @(ignored)"); }
-                    advance(parsing);
-                    expect(parsing, ")");
-                    if !observable { fail(parsing, "@(ignored) is for a field of an @(observable) resource: {rname} is not one"); }
-                }
-                name(parsing);
-                expect(parsing, ":");
-                parse-type(parsing);
-                wrap(parsing, field, NodeKind.field-decl);
-                if !at(parsing, "\}") { expect(parsing, ","); }
-            }
-            return NodeKind.record-decl;
+        if at(parsing, "record") || (at(parsing, "resource") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "\{", 2)) {
+            return record-or-resource(parsing);
         }
         // type name = T; type name = distinct T;
-        if !named && at(parsing, "type") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "=", 2) {
+        if at(parsing, "type") && is-kind(parsing, 1, TokenKind.id) && at-off(parsing, "=", 2) {
             advance(parsing);
             name(parsing);
             expect(parsing, "=");
@@ -1639,7 +1498,7 @@ module grammar {
             return NodeKind.type-decl;
         }
         // let name: T; let name: T = value; (a global)
-        if !named && at(parsing, "let") && is-kind(parsing, 1, TokenKind.id) {
+        if at(parsing, "let") && is-kind(parsing, 1, TokenKind.id) {
             advance(parsing);
             name(parsing);
             expect(parsing, ":");
@@ -1652,7 +1511,7 @@ module grammar {
             return NodeKind.global-decl;
         }
         // const name = value; const name: T = value;
-        if !named && at(parsing, "const") && is-kind(parsing, 1, TokenKind.id) {
+        if at(parsing, "const") && is-kind(parsing, 1, TokenKind.id) {
             advance(parsing);
             name(parsing);
             if at(parsing, ":") {
@@ -1664,31 +1523,22 @@ module grammar {
             expect(parsing, ";");
             return NodeKind.const-decl;
         }
-        if !named && at(parsing, "flags") {
+        if at(parsing, "flags") {
             advance(parsing);
             name(parsing);
             expect(parsing, "\{");
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, "\}") {
-                    advance(parsing);
-                    return NodeKind.flags-decl;
-                }
+            items-until(parsing, "\}", {
                 let flag = mark(parsing);
                 name(parsing);
                 wrap(parsing, flag, NodeKind.flag);
-                if !at(parsing, "\}") { expect(parsing, ","); }
-            }
+            });
             return NodeKind.flags-decl;
         }
-        if !named && (at(parsing, "variant") || at(parsing, "enum")) {
+        if at(parsing, "variant") || at(parsing, "enum") {
             advance(parsing);
             name(parsing);
             expect(parsing, "\{");
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, "\}") {
-                    advance(parsing);
-                    return NodeKind.variant-decl;
-                }
+            items-until(parsing, "\}", {
                 let case = mark(parsing);
                 name(parsing);
                 if at(parsing, "(") {
@@ -1697,10 +1547,146 @@ module grammar {
                     expect(parsing, ")");
                 }
                 wrap(parsing, case, NodeKind.case-decl);
-                if !at(parsing, "\}") { expect(parsing, ","); }
-            }
+            });
             return NodeKind.variant-decl;
         }
+        func-item(parsing)
+    }
+
+    // @(…) and the declaration it is on, what each attribute says kept while that is parsed
+    // (@(observable) goes on a resource, @(context) on a global, @(container) on a widget)
+    @(private) attributed-declaration: func(parsing: Grammar) -> NodeKind {
+        let attribute = mark(parsing);
+        advance(parsing);
+        advance(parsing);
+        let observable = false;
+        let in-context = false;
+        let container = false;
+        loop {
+            if at(parsing, "private") {
+                advance(parsing);
+                if at(parsing, "=") {
+                    advance(parsing);
+                    if !is-string(parsing, 0) { fail(parsing, "expected @(private=\"file\")"); }
+                    let taken = next(parsing);
+                    if taken != "file" { fail(parsing, "@(private=\"{taken}\"): private is the package's (@(private)) or the file's (@(private=\"file\"))"); }
+                }
+            } else if at(parsing, "observable") {
+                advance(parsing);
+                observable = true;
+            } else if at(parsing, "test") {
+                advance(parsing);
+            } else if at(parsing, "context") {
+                advance(parsing);
+                in-context = true;
+            } else if at(parsing, "container") {
+                advance(parsing);
+                container = true;
+                // (container(Tab, …): the parts it holds, no others; a comma after the last)
+                if at(parsing, "(") {
+                    advance(parsing);
+                    loop {
+                        let _ = name(parsing);
+                        if !at(parsing, ",") { break; }
+                        advance(parsing);
+                        if at(parsing, ")") { break; }
+                    }
+                    expect(parsing, ")");
+                }
+            } else if at(parsing, "base") {
+                advance(parsing);
+                container = true;
+            } else {
+                fail(parsing, "an attribute @(...) is @(private), @(private=\"file\"), @(observable), @(test), @(context), @(container) or @(base)");
+                wrap(parsing, attribute, NodeKind.attribute);
+                return NodeKind.error;
+            }
+            if !at(parsing, ",") { break; }
+            advance(parsing);
+        }
+        expect(parsing, ")");
+        wrap(parsing, attribute, NodeKind.attribute);
+        if observable && !at(parsing, "resource") && !at(parsing, "@") && !at(parsing, "record") {
+            fail(parsing, "@(observable) goes on a resource: it tells who reads and writes its fields");
+            return NodeKind.error;
+        }
+        let outer-observable = parsing.observable;
+        parsing.observable = outer-observable || observable;
+        if in-context && !at(parsing, "let") && !at(parsing, "@") {
+            fail(parsing, "@(context) goes on a global (let name: T;): each task's own value of it");
+            return NodeKind.error;
+        }
+        let outer-context = parsing.in-context;
+        parsing.in-context = outer-context || in-context;
+        if container && !at(parsing, "widget") && !at(parsing, "@") {
+            fail(parsing, "@(container) and @(base) go on a widget (widget Name \{ … \})");
+            return NodeKind.error;
+        }
+        let outer-container = parsing.container;
+        parsing.container = outer-container || container;
+        let kind = declaration(parsing);
+        parsing.observable = outer-observable;
+        parsing.in-context = outer-context;
+        parsing.container = outer-container;
+        kind
+    }
+
+    // module name { declarations }
+    @(private) module-declaration: func(parsing: Grammar) -> NodeKind {
+        if parsing.module != "" { fail(parsing, "module {parsing.module} holds a module: modules are one layer"); }
+        advance(parsing);
+        let module-name = name(parsing);
+        expect(parsing, "\{");
+        let outer = parsing.module;
+        parsing.module = module-name;
+        for step in parsing.pos..parsing.toks.len() {
+            if at(parsing, "\}") {
+                advance(parsing);
+                break;
+            }
+            if is-kind(parsing, 0, TokenKind.eof) {
+                fail(parsing, "module {module-name} is not closed");
+                break;
+            }
+            recovering-declaration(parsing);
+        }
+        parsing.module = outer;
+        NodeKind.module-decl
+    }
+
+    // record Name { fields }, resource Name { fields } (@(ignored) on an observable one's field)
+    @(private) record-or-resource: func(parsing: Grammar) -> NodeKind {
+        let value = at(parsing, "record");
+        let observable = parsing.observable;
+        parsing.observable = false;
+        if observable && value {
+            fail(parsing, "@(observable) goes on a resource: a record is a value, copied where it goes, so no one sees it change");
+        }
+        advance(parsing);
+        let rname = name(parsing);
+        expect(parsing, "\{");
+        items-until(parsing, "\}", {
+            let field = mark(parsing);
+            // @(ignored): a field of an observable resource no one is told of
+            if at(parsing, "@") && at-off(parsing, "(", 1) {
+                advance(parsing);
+                advance(parsing);
+                if !at(parsing, "ignored") { fail(parsing, "a field's attribute is @(ignored)"); }
+                advance(parsing);
+                expect(parsing, ")");
+                if !observable { fail(parsing, "@(ignored) is for a field of an @(observable) resource: {rname} is not one"); }
+            }
+            name(parsing);
+            expect(parsing, ":");
+            parse-type(parsing);
+            wrap(parsing, field, NodeKind.field-decl);
+        });
+        NodeKind.record-decl
+    }
+
+    // name: [extern] [async] func<T, …>(params) -> R { body } (an extern's: its @c(…) before it,
+    // a ; for its body)
+    @(private) func-item: func(parsing: Grammar) -> NodeKind {
         // @c(name = "c_func", keeps = "p", gives = "q"): an extern's C name, and what it does
         // with its parameters that their types cannot say
         let c-named = false;
@@ -1733,14 +1719,7 @@ module grammar {
         if at(parsing, "<") {
             let params = mark(parsing);
             advance(parsing);
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, ">") {
-                    advance(parsing);
-                    break;
-                }
-                name(parsing);
-                if !at(parsing, ">") { expect(parsing, ","); }
-            }
+            items-until(parsing, ">", { name(parsing); });
             wrap(parsing, params, NodeKind.type-params);
         }
         declare-params(parsing, fname, is-extern, c-named);
@@ -1785,22 +1764,7 @@ module grammar {
         let list = mark(parsing);
         expect(parsing, "(");
         let defaulted = false;
-        for step in parsing.pos..parsing.toks.len() {
-            if at(parsing, ")") {
-                advance(parsing);
-                wrap(parsing, list, NodeKind.param-list);
-                if at(parsing, "->") {
-                    advance(parsing);
-                    parse-type(parsing);
-                }
-                if is-extern {
-                    if !c-named { fail(parsing, "extern func {fname} needs @c(name = \"...\")"); }
-                    expect(parsing, ";");
-                } else {
-                    block(parsing);
-                }
-                return;
-            }
+        let closed = items-until(parsing, ")", {
             let param = mark(parsing);
             let named-at = here(parsing);
             let pname = name(parsing);
@@ -1814,9 +1778,19 @@ module grammar {
                 fail-at(parsing, named-at, "parameter {pname} needs a default: every one after a parameter with a default has one");
             }
             wrap(parsing, param, NodeKind.param);
-            if !at(parsing, ")") { expect(parsing, ","); }
-        }
+        });
         wrap(parsing, list, NodeKind.param-list);
+        if !closed { return; }
+        if at(parsing, "->") {
+            advance(parsing);
+            parse-type(parsing);
+        }
+        if is-extern {
+            if !c-named { fail(parsing, "extern func {fname} needs @c(name = \"...\")"); }
+            expect(parsing, ";");
+        } else {
+            block(parsing);
+        }
     }
 
     // ================================================================ views

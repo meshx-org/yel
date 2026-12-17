@@ -1,7 +1,6 @@
 // Reading WIT: a package's interfaces (their uses, types and funcs), as the packages module turns
 // them into yel modules. A world is skipped: a yel program's own is made from what it uses.
 
-// a WIT package as read: its id (ns:name), version, file, and interfaces by name
 // a WIT package: its id and version, its first file (where it is) and all of them (a package may be
 // in several), its interfaces
 resource WitPackage { id: string, version: string, file: string, files: list<string>, interfaces: map<string, WitInterface>, }
@@ -56,7 +55,7 @@ module grammar {
                 let full = package-id(parsing);
                 pkg.id = without-version(full);
                 if pkg.id != full {
-                    pkg.version = full.substring(pkg.id.len() + 1, full.len());
+                    pkg.version = full.tail(pkg.id.len() + 1);
                 }
             } else if at(parsing, "interface") {
                 advance(parsing);
@@ -65,7 +64,7 @@ module grammar {
             } else if at(parsing, "world") {
                 advance(parsing);
                 wit-name(parsing);
-                skip-braces(parsing);
+                skip-balanced(parsing, "\{", "\}");
             } else if at(parsing, "use") {
                 wit-use(parsing);
             } else {
@@ -87,41 +86,30 @@ module grammar {
             if !at(parsing, "@") { return; }
             advance(parsing);
             name(parsing);
-            if at(parsing, "(") { skip-parens(parsing); }
+            if at(parsing, "(") { skip-balanced(parsing, "(", ")"); }
         }
     }
 
-    skip-parens: func(parsing: Grammar) {
+    // from an open bracket to the close matching it, skipped whole (a gate's (…), a world's { … })
+    skip-balanced: func(parsing: Grammar, open: string, close: string) {
         let depth = 0;
         for step in parsing.pos..parsing.toks.len() {
-            if at(parsing, "(") { depth += 1; }
-            if at(parsing, ")") {
+            if at(parsing, open) { depth += 1; }
+            if at(parsing, close) {
                 depth -= 1;
                 if depth == 0 {
                     advance(parsing);
                     return;
                 }
             }
-            if is-kind(parsing, 0, TokenKind.eof) { fail(parsing, "unclosed '('"); }
+            if is-kind(parsing, 0, TokenKind.eof) { fail(parsing, "unclosed '{open}'"); }
             advance(parsing);
         }
     }
 
-    // a { ... } skipped whole (a world, a resource's methods)
-    skip-braces: func(parsing: Grammar) {
-        let depth = 0;
-        for step in parsing.pos..parsing.toks.len() {
-            if at(parsing, "\{") { depth += 1; }
-            if at(parsing, "\}") {
-                depth -= 1;
-                if depth == 0 {
-                    advance(parsing);
-                    return;
-                }
-            }
-            if is-kind(parsing, 0, TokenKind.eof) { fail(parsing, "unclosed '\{'"); }
-            advance(parsing);
-        }
+    // a type of kind named name, all it holds still empty
+    @(private) type-def: func(name: string, kind: wit-type-kind) -> WitTypeDef {
+        { name: name, kind: kind, fields: [], types: [], cases: [], target: Type.unit-type, funcs: [], }
     }
 
     wit-interface: func(parsing: Grammar, name: string) -> WitInterface {
@@ -136,80 +124,35 @@ module grammar {
             if at(parsing, "use") { face.uses.push(wit-use(parsing)); }
             else if at(parsing, "type") {
                 advance(parsing);
-                let tn = wit-name(parsing);
+                let def = type-def(wit-name(parsing), "alias");
                 expect(parsing, "=");
-                let target = wit-type(parsing);
+                def.target = wit-type(parsing);
                 expect(parsing, ";");
-                face.types.push({
-                    name: tn,
-                    kind: "alias",
-                    fields: [],
-                    types: [],
-                    cases: [],
-                    target: target,
-                    funcs: [],
-                });
+                face.types.push(def);
             } else if at(parsing, "record") {
                 advance(parsing);
-                let tn = wit-name(parsing);
+                let def = type-def(wit-name(parsing), "record");
                 expect(parsing, "\{");
-                let fields: list<string> = [];
-                let types: list<Type> = [];
-                wit-fields(parsing, "\}", fields, types);
-                face.types.push({
-                    name: tn,
-                    kind: "record",
-                    fields: fields,
-                    types: types,
-                    cases: [],
-                    target: Type.unit-type,
-                    funcs: [],
-                });
+                wit-fields(parsing, "\}", def.fields, def.types);
+                face.types.push(def);
             } else if at(parsing, "variant") || at(parsing, "enum") {
                 let kind: wit-type-kind = if at(parsing, "variant") { "variant" } else { "enum" };
                 advance(parsing);
-                let tn = wit-name(parsing);
+                let def = type-def(wit-name(parsing), kind);
                 expect(parsing, "\{");
-                let cases: list<CaseDecl> = [];
-                wit-cases(parsing, cases);
-                face.types.push({
-                    name: tn,
-                    kind: kind,
-                    fields: [],
-                    types: [],
-                    cases: cases,
-                    target: Type.unit-type,
-                    funcs: [],
-                });
+                wit-cases(parsing, def.cases);
+                face.types.push(def);
             } else if at(parsing, "flags") {
                 advance(parsing);
-                let tn = wit-name(parsing);
+                let def = type-def(wit-name(parsing), "flags");
                 expect(parsing, "\{");
-                let flags: list<string> = [];
-                wit-flags(parsing, flags);
-                face.types.push({
-                    name: tn,
-                    kind: "flags",
-                    fields: flags,
-                    types: [],
-                    cases: [],
-                    target: Type.unit-type,
-                    funcs: [],
-                });
+                wit-flags(parsing, def.fields);
+                face.types.push(def);
             } else if at(parsing, "resource") {
                 advance(parsing);
-                let tn = wit-name(parsing);
-                let funcs: list<WitFunc> = [];
-                if at(parsing, ";") { advance(parsing); } else { wit-resource(parsing, tn, funcs); }
-                face.types.push({
-                    name: tn,
-                    kind: "resource",
-                    fields: [],
-                    types: [],
-                    cases: [],
-                    target: Type.unit-type,
-                    funcs: funcs,
-                });
+                let def = type-def(wit-name(parsing), "resource");
+                if at(parsing, ";") { advance(parsing); } else { wit-resource(parsing, def.name, def.funcs); }
+                face.types.push(def);
             } else {
                 let fname = wit-name(parsing);
                 expect(parsing, ":");
@@ -281,28 +224,30 @@ module grammar {
         }
     }
 
-    // name: type pairs up to close (a record's fields, a func's params), close taken
-    wit-fields: func(parsing: Grammar, close: string, names: list<string>, types: list<Type>) {
+    // items-until's, a gate (@since(…)) skipped before each item and before close
+    @(private) wit-items: func(parsing: Grammar, close: string, item: func()) {
         for step in parsing.pos..parsing.toks.len() {
             skip-gates(parsing);
             if at(parsing, close) {
                 advance(parsing);
                 return;
             }
-            names.push(wit-name(parsing));
-            expect(parsing, ":");
-            types.push(wit-type(parsing));
+            item();
             if !at(parsing, close) { expect(parsing, ","); }
         }
     }
 
+    // name: type pairs up to close (a record's fields, a func's params), close taken
+    wit-fields: func(parsing: Grammar, close: string, names: list<string>, types: list<Type>) {
+        wit-items(parsing, close, {
+            names.push(wit-name(parsing));
+            expect(parsing, ":");
+            types.push(wit-type(parsing));
+        });
+    }
+
     wit-cases: func(parsing: Grammar, cases: list<CaseDecl>) {
-        for step in parsing.pos..parsing.toks.len() {
-            skip-gates(parsing);
-            if at(parsing, "\}") {
-                advance(parsing);
-                return;
-            }
+        wit-items(parsing, "\}", {
             let case-name = wit-name(parsing);
             let has = false;
             let payload = Type.unit-type;
@@ -313,20 +258,11 @@ module grammar {
                 has = true;
             }
             cases.push({ name: case-name, has-payload: has, payload: payload, });
-            if !at(parsing, "\}") { expect(parsing, ","); }
-        }
+        });
     }
 
     wit-flags: func(parsing: Grammar, flags: list<string>) {
-        for step in parsing.pos..parsing.toks.len() {
-            skip-gates(parsing);
-            if at(parsing, "\}") {
-                advance(parsing);
-                return;
-            }
-            flags.push(wit-name(parsing));
-            if !at(parsing, "\}") { expect(parsing, ","); }
-        }
+        wit-items(parsing, "\}", { flags.push(wit-name(parsing)); });
     }
 
     // use ns:name/iface@version.{a, b as c}; or use iface.{a};
@@ -362,11 +298,7 @@ module grammar {
 
     // a use's names (a as b) up to its }, taken
     wit-use-names: func(parsing: Grammar, names: list<string>, aliases: list<string>) {
-        for step in parsing.pos..parsing.toks.len() {
-            if at(parsing, "\}") {
-                advance(parsing);
-                return;
-            }
+        items-until(parsing, "\}", {
             let name = wit-name(parsing);
             let alias = name;
             if at(parsing, "as") {
@@ -375,78 +307,74 @@ module grammar {
             }
             names.push(name);
             aliases.push(alias);
-            if !at(parsing, "\}") { expect(parsing, ","); }
-        }
+        });
     }
 
     // a WIT type, as a yel type: a name stays a name (the packages module resolves it); own<r> and
     // borrow<r> are r (a handle both)
     wit-type: func(parsing: Grammar) -> Type {
         let name = wit-name(parsing);
-        if name == "list" || name == "option" {
-            expect(parsing, "<");
-            let inner = wit-type(parsing);
-            // list<T, N>: fixed-length
-            if name == "list" && at(parsing, ",") {
-                advance(parsing);
-                let len = fixed-len(parsing, text(parsing));
-                advance(parsing);
-                expect(parsing, ">");
-                return Type.fixed-list({ item: inner, len: len, });
-            }
-            expect(parsing, ">");
-            return if name == "list" { Type.list-type(inner) } else { Type.option-type(inner) };
-        }
-        if name == "tuple" {
-            expect(parsing, "<");
-            let items: list<Type> = [];
-            for step in parsing.pos..parsing.toks.len() {
-                if at(parsing, ">") {
+        match name {
+            "list" | "option" => {
+                expect(parsing, "<");
+                let inner = wit-type(parsing);
+                // list<T, N>: fixed-length
+                if name == "list" && at(parsing, ",") {
                     advance(parsing);
-                    return Type.tuple-type(items);
-                }
-                items.push(wit-type(parsing));
-                if !at(parsing, ">") { expect(parsing, ","); }
-            }
-        }
-        if name == "result" {
-            let ok = Type.unit-type;
-            let err = Type.unit-type;
-            if at(parsing, "<") {
-                advance(parsing);
-                if at(parsing, "_") { advance(parsing); } else { ok = wit-type(parsing); }
-                if at(parsing, ",") {
+                    let len = fixed-len(parsing, text(parsing));
                     advance(parsing);
-                    err = wit-type(parsing);
+                    expect(parsing, ">");
+                    return Type.fixed-list({ item: inner, len: len, });
                 }
                 expect(parsing, ">");
+                return if name == "list" { Type.list-type(inner) } else { Type.option-type(inner) };
             }
-            return Type.result-type({ ok: ok, err: err, });
-        }
-        // a stream or a future (WASI 0.3): yel's (of unit where it has no item)
-        if name == "stream" || name == "future" {
-            let item = Type.unit-type;
-            if at(parsing, "<") {
-                advance(parsing);
-                if at(parsing, "_") { advance(parsing); } else { item = wit-type(parsing); }
+            "tuple" => {
+                expect(parsing, "<");
+                let items: list<Type> = [];
+                let closed = items-until(parsing, ">", { items.push(wit-type(parsing)); });
+                if closed { return Type.tuple-type(items); }
+            }
+            "result" => {
+                let ok = Type.unit-type;
+                let err = Type.unit-type;
+                if at(parsing, "<") {
+                    advance(parsing);
+                    if at(parsing, "_") { advance(parsing); } else { ok = wit-type(parsing); }
+                    if at(parsing, ",") {
+                        advance(parsing);
+                        err = wit-type(parsing);
+                    }
+                    expect(parsing, ">");
+                }
+                return Type.result-type({ ok: ok, err: err, });
+            }
+            // a stream or a future (WASI 0.3): yel's (of unit where it has no item)
+            "stream" | "future" => {
+                let item = Type.unit-type;
+                if at(parsing, "<") {
+                    advance(parsing);
+                    if at(parsing, "_") { advance(parsing); } else { item = wit-type(parsing); }
+                    expect(parsing, ">");
+                }
+                if name == "future" { return Type.future-type(item); }
+                return Type.stream-type({ item: item, writer: false, });
+            }
+            "borrow" | "own" => {
+                expect(parsing, "<");
+                let handle = wit-name(parsing);
                 expect(parsing, ">");
+                return Type.named(intern(handle));
             }
-            if name == "future" { return Type.future-type(item); }
-            return Type.stream-type({ item: item, writer: false, });
+            "float32" => { return Type.num("f32"); }
+            "float64" => { return Type.num("f64"); }
+            "bool" => { return Type.bool-type; }
+            "char" => { return Type.char-type; }
+            "string" => { return Type.string-type; }
+            _ => {}
         }
-        if name == "borrow" || name == "own" {
-            expect(parsing, "<");
-            let handle = wit-name(parsing);
-            expect(parsing, ">");
-            return Type.named(intern(handle));
-        }
-        if name == "float32" { return Type.num("f32"); }
-        if name == "float64" { return Type.num("f64"); }
         let num = lower.num-name(name);
         if num != "" && name != "int" && name != "float" { return Type.num(num); }
-        if name == "bool" { return Type.bool-type; }
-        if name == "char" { return Type.char-type; }
-        if name == "string" { return Type.string-type; }
         Type.named(intern(name))
     }
 }

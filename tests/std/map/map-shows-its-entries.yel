@@ -1,5 +1,5 @@
 // ---
-// description: a map shows as its length
+// description: a map shows its entries
 // features: [map]
 // ---
 from "std:testing" include expect;
@@ -7,5 +7,5 @@ from "std:testing" include expect;
 main: func() {
     let m: map<s32, s32> = map.new();
     m.set(1, 2);
-    expect.equal("{m}", "map(1)");
+    expect.equal("{m}", "\{1: 2\}");
 }

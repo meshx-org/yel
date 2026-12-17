@@ -1,0 +1,29 @@
+// std's option and result, tested (yelc test runtime/std/core): a value made into another, one
+// taken where there is none, and an option made a result
+
+from "std:testing" include expect;
+
+module option-tests {
+    @(test) maps-options: func() {
+        let found: option<s32> = some(4);
+        let missing: option<s32> = none;
+        expect.equal(found.map({ n -> n * 2 }), some(8));
+        expect.equal(missing.map({ n -> n * 2 }), none);
+        expect.equal(found.and-then({ n -> if n > 3 { some("big") } else { none } }), some("big"));
+        expect.equal(missing.or(some(1)), some(1));
+        expect.equal(found.or(some(1)), some(4));
+        expect.equal(found.ok-or("none"), ok(4));
+        expect.equal(missing.ok-or("none"), err("none"));
+    }
+
+    @(test) maps-results: func() {
+        let good: result<s32, string> = ok(2);
+        let bad: result<s32, string> = err("no");
+        expect.holds(good.is-ok());
+        expect.holds(bad.is-err());
+        expect.equal(good.unwrap-or(0), 2);
+        expect.equal(bad.unwrap-or(0), 0);
+        expect.equal(good.map({ n -> n + 1 }), ok(3));
+        expect.equal(bad.map-err({ message -> message.len() }), err(2));
+    }
+}

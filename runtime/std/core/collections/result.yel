@@ -1,0 +1,37 @@
+// Results: whether one is ok, its value or another where it is an error (unwrap-or), and its value
+// or its error made into another (map, map-err)
+
+module result {
+    is-ok: func<T, E>(value: result<T, E>) -> bool {
+        match value {
+            ok(_) => true,
+            err(_) => false,
+        }
+    }
+
+    is-err: func<T, E>(value: result<T, E>) -> bool { !is-ok(value) }
+
+    // the ok value, or otherwise where it is an error
+    unwrap-or: func<T, E>(value: result<T, E>, otherwise: T) -> T {
+        match value {
+            ok(inner) => inner,
+            err(_) => otherwise,
+        }
+    }
+
+    // the ok value made into another by f; an error as it is
+    map: func<T, E, U>(value: result<T, E>, f: func(T) -> U) -> result<U, E> {
+        match value {
+            ok(inner) => ok(f(inner)),
+            err(error) => err(error),
+        }
+    }
+
+    // the error made into another by f; an ok value as it is
+    map-err: func<T, E, F>(value: result<T, E>, f: func(E) -> F) -> result<T, F> {
+        match value {
+            ok(inner) => ok(inner),
+            err(error) => err(f(error)),
+        }
+    }
+}

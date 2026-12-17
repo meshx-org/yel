@@ -1,0 +1,503 @@
+// Part of the interpreter's module (interp.yel): async funcs run, each a task of the runtime's,
+// and what they wait for: a call (an interpreted func's, or one of the runtime's waits), a future,
+// the first of several or all of them.
+
+from "std:clocks" include monotonic-clock;
+from "std:process" include process;
+
+module interp {
+    // ---------------------------------------------------------------- async
+
+    // an async func's call: as call-func, its body run where it may wait (the task waits; the
+    // others run meanwhile)
+    @(private) call-async: async func(run: Interp, function: Func, args: list<Value>) -> Value {
+        let caller = entered(run, function, args);
+        let value = given-back(run, wait a-block(run, function.body));
+        restore(run, caller);
+        value
+    }
+
+    // an async call: an interpreted func's, or one of the runtime's waits (is-async-native's)
+    @(private) a-call: async func(run: Interp, key: string, args: list<Value>) -> Value {
+        match key {
+            "yel:std/async.yield-turn" => {
+                wait async.yield-turn();
+                Value.unit
+            }
+            "yel:std/async.sleep" => {
+                wait async.sleep(held-integer(args[0]));
+                Value.unit
+            }
+            "wasi:clocks/monotonic-clock.wait-until" => {
+                wait monotonic-clock.wait-until(held-integer(args[0]) as u64);
+                Value.unit
+            }
+            "wasi:clocks/monotonic-clock.wait-for" => {
+                wait monotonic-clock.wait-for(held-integer(args[0]) as u64);
+                Value.unit
+            }
+            "std:process/process.run-async" => ended-value(wait process.run-async(
+                held-text(args[0]),
+                texts-of(args[1]),
+                held-text(args[2]),
+                environment-of(args[3]),
+                held-text(args[4]),
+            )),
+            "yel:std/streams.read" => match args[0] {
+                stream(boxed) => option(wait streams.read(boxed.s)),
+                _ => stop("yelc run: a read of what is no stream"),
+            },
+            "yel:std/streams.write" => {
+                match args[0] {
+                    writer(boxed) => wait streams.write(boxed.w, copied(args[1])),
+                    _ => stop("yelc run: a write to what is no writer"),
+                }
+                Value.unit
+            }
+            "yel:std/streams.write-all" => {
+                match (args[0], args[1]) {
+                    (writer(boxed), list(items)) => {
+                        for one in items.items { wait streams.write(boxed.w, copied(one)); }
+                    }
+                    _ => stop("yelc run: a write to what is no writer"),
+                }
+                Value.unit
+            }
+            "yel:std/streams.read-some" => match args[0] {
+                stream(boxed) => list-value(wait streams.read-some(boxed.s, held-integer(args[1]))),
+                _ => stop("yelc run: a read of what is no stream"),
+            },
+            _ => match run.funcs.get(key) {
+                some(function) => wait call-async(run, function, args),
+                none => stop("yelc run: no async func {key}"),
+            },
+        }
+    }
+
+    // a call started, as a task of its own: done, the writers it was given that it only wrote to
+    // closed, as releases.yel closes those of a func only ever started (its parameters its own)
+    @(private) a-started: async func(run: Interp, key: string, args: list<Value>) -> Value {
+        let value = wait a-call(run, key, args);
+        match run.funcs.get(key) {
+            some(function) => {
+                let saved = run.bindings;
+                run.bindings = function.bindings;
+                for index in 0..function.marks.len() {
+                    if index >= args.len() { break; }
+                    match args[index] {
+                        writer(boxed) => { if only-written(run, function.body, function.marks[index]) { streams.close(boxed.w); } }
+                        _ => {}
+                    }
+                }
+                run.bindings = saved;
+            }
+            none => {}
+        }
+        value
+    }
+
+    // whether body uses mark only to write to (w.write, w.write-all: not closed, given, kept, nor
+    // captured)
+    @(private) only-written: func(run: Interp, body: Block, mark: Mark) -> bool {
+        let mentioned = 0;
+        let written = 0;
+        for expression in walk.exprs(body, true) { if refers(run, expression, mark) { mentioned += 1; } }
+        for expression in walk.exprs(body, false) {
+            match expression.kind {
+                method(method) => {
+                    if refers(run, method.target, mark) && (method.name.ends-with(".write") || method.name.ends-with(".write-all")) { written += 1; }
+                }
+                _ => {}
+            }
+        }
+        mentioned == written
+    }
+
+    // a task of its own for a call started: the program's tables shared, its frame and flow its
+    // own, its @(context) globals its starter's as they are now
+    @(private) forked: func(run: Interp) -> Interp {
+        let contexts: map<string, Cell> = map.new();
+        for key in run.contexts.keys() { contexts.set(key, { value: run.contexts.at(key).value, order: 0, }); }
+        {
+            funcs: run.funcs, externs: run.externs, records: run.records, variants: run.variants, flags: run.flags,
+            consts: run.consts, globals: run.globals, global-decls: run.global-decls,
+            cells: { cells: [], family: run.cells.family, }, slots: run.slots, unbound: run.unbound, bound: 0, natives: run.natives, callees: run.callees, compiled: run.compiled, machine: run.machine,
+            yes: run.yes, no: run.no, small-s32: run.small-s32, small-s64: run.small-s64,
+            literals: run.literals, fixed-lists: run.fixed-lists, part-displays: run.part-displays, cast-targets: run.cast-targets,
+            waits: run.waits, bindings: run.bindings, flow: Flow.normal,
+            displays: run.displays, running: run.running, arguments: run.arguments,
+            contexts: contexts, given: map.new(),
+        }
+    }
+
+    // an expression that names an async call (f(x), x.f(y)): its key and arguments' expressions
+    @(private) async-call: func(run: Interp, expression: Expr) -> option<tuple<string, list<Expr>>> {
+        let (name, args) = match expression.kind {
+            call(call) => (call.name, call.args),
+            method(method) => {
+                let all = [method.target,];
+                all.extend(method.args);
+                (method.name, all)
+            }
+            _ => { return none; }
+        };
+        let is-async = match run.funcs.get(name) {
+            some(function) => function.is-async,
+            none => is-async-native(name),
+        };
+        if is-async { some((name, args)) } else { none }
+    }
+
+    @(private) a-args: async func(run: Interp, exprs: list<Expr>) -> list<Value> {
+        let out: list<Value> = [];
+        for one in exprs { out.push(wait a-eval(run, one)); }
+        out
+    }
+
+    // what a wait or a start is given, begun: an async call started as a task of its own, or a
+    // future already
+    @(private) begun: async func(run: Interp, expression: Expr) -> future<Value> {
+        match async-call(run, expression) {
+            some(call) => {
+                let (key, exprs) = call;
+                let args = wait a-args(run, exprs);
+                start a-started(forked(run), key, args)
+            }
+            none => match wait a-eval(run, expression) {
+                future(boxed) => boxed.f,
+                _ => stop("yelc run: a wait for what is no future"),
+            },
+        }
+    }
+
+    // a wait: for one (an async call, waited for in this task; a future), the first of several
+    // done (a | b), or all of them (an anonymous record of their values)
+    @(private) a-wait: async func(run: Interp, waiting: Wait) -> Value {
+        if waiting.mode == "one" {
+            return match async-call(run, waiting.values[0]) {
+                some(call) => {
+                    let (key, exprs) = call;
+                    let args = wait a-args(run, exprs);
+                    wait a-call(run, key, args)
+                }
+                none => match wait a-eval(run, waiting.values[0]) {
+                    future(boxed) => wait boxed.f,
+                    _ => stop("yelc run: a wait for what is no future"),
+                },
+            };
+        }
+        let futures: list<future<Value>> = [];
+        for one in waiting.values { futures.push(wait begun(run, one)); }
+        if waiting.mode == "all" {
+            let values: list<Value> = [];
+            for pending in futures { values.push(wait pending); }
+            return anon-object(waiting.fields, values);
+        }
+        // the first done: each told to one stream as it is, the first item read
+        let pair: tuple<stream<Value>, writer<Value>> = streams.stream-pair(futures.len());
+        let (first, out) = pair;
+        for pending in futures { start forward(pending, out); }
+        match wait streams.read(first) {
+            some(value) => value,
+            none => Value.unit,
+        }
+    }
+
+    @(private) forward: async func(pending: future<Value>, out: writer<Value>) {
+        let value = wait pending;
+        wait streams.write(out, value);
+    }
+
+    // whether an expression waits or starts (not inside a closure: that is its own)
+    @(private) awaits: func(run: Interp, expression: Expr) -> bool {
+        match run.waits.get(expression) {
+            some(found) => { return found; }
+            none => {}
+        }
+        let found = waits-uncached(run, expression);
+        run.waits.set(expression, found);
+        found
+    }
+
+    @(private) waits-uncached: func(run: Interp, expression: Expr) -> bool {
+        match expression.kind {
+            wait-expr(_) => true,
+            start-expr(_) => true,
+            closure(_) => false,
+            block(block) => block-awaits(run, block),
+            if-else(if-else) => awaits(run, if-else.cond) || block-awaits(run, if-else.then) || match if-else.otherwise {
+                some(block) => block-awaits(run, block),
+                none => false,
+            },
+            match-expr(match-expression) => awaits(run, match-expression.value) || match-expression.arms.any({ arm -> awaits(run, arm.body) || match arm.guard {
+                some(guard) => awaits(run, guard),
+                none => false,
+            } }),
+            _ => strict-parts(expression).any({ part -> awaits(run, part) }),
+        }
+    }
+
+    @(private) block-awaits: func(run: Interp, block: Block) -> bool { block.stmts.any({ statement -> stmt-awaits(run, statement) }) }
+
+    @(private) stmt-awaits: func(run: Interp, statement: Stmt) -> bool {
+        match statement {
+            let-stmt(let-statement) => awaits(run, let-statement.value),
+            let-pattern(let-pattern) => awaits(run, let-pattern.value),
+            return-stmt(value) => awaits(run, value),
+            expr-stmt(expression-statement) => awaits(run, expression-statement.value),
+            for-stmt(for-statement) => awaits(run, for-statement.start) || match for-statement.stop {
+                some(value) => awaits(run, value),
+                none => false,
+            } || block-awaits(run, for-statement.body),
+            loop-stmt(loop-statement) => block-awaits(run, loop-statement.body),
+            assign(assignment) => awaits(run, assignment.value),
+            assign-field(field-assignment) => awaits(run, field-assignment.target) || awaits(run, field-assignment.value),
+            break-stmt => false,
+            continue-stmt => false,
+        }
+    }
+
+    // an expression's parts that are each evaluated, always and in order (what a wait in one of
+    // them is made first for; a wait's and a start's are taken before they are asked)
+    @(private) strict-parts: func(expression: Expr) -> list<Expr> {
+        let parts: list<Expr> = [];
+        effects.sub-exprs(expression, parts);
+        parts
+    }
+
+    // an expression where it may wait: one that does not, as eval does it; else a wait, a start,
+    // a branch, or its waiting parts first, then the rest of it
+    @(private) a-eval: async func(run: Interp, expression: Expr) -> Value {
+        if stopped(run) { return Value.unit; }
+        if !awaits(run, expression) { return eval(run, expression); }
+        match expression.kind {
+            wait-expr(waited) => wait a-wait(run, waited),
+            start-expr(inner) => {
+                let future = wait begun(run, inner);
+                Value.future({ f: future, })
+            }
+            block(block) => wait a-block(run, block),
+            if-else(if-else) => {
+                let cond = wait a-eval(run, if-else.cond);
+                if stopped(run) { return Value.unit; }
+                if truthy(cond) {
+                    wait a-block(run, if-else.then)
+                } else {
+                    match if-else.otherwise {
+                        some(block) => wait a-block(run, block),
+                        none => Value.unit,
+                    }
+                }
+            }
+            match-expr(match-expression) => {
+                let value = wait a-eval(run, match-expression.value);
+                if stopped(run) { return Value.unit; }
+                for arm in match-expression.arms {
+                    if bind(run, arm.pattern, value) {
+                        let guarded = match arm.guard {
+                            some(guard) => truthy(wait a-eval(run, guard)),
+                            none => true,
+                        };
+                        if guarded { return wait a-eval(run, arm.body); }
+                    }
+                }
+                no-arm(value)
+            }
+            binary(operation) => {
+                if operation.op == "&&" || operation.op == "||" {
+                    let left = wait a-eval(run, operation.left);
+                    let decided = if operation.op == "&&" { !truthy(left) } else { truthy(left) };
+                    return if decided { left } else { wait a-eval(run, operation.right) };
+                }
+                wait a-strict(run, expression)
+            }
+            _ => wait a-strict(run, expression),
+        }
+    }
+
+    // its waiting parts first (each a value eval then takes), then the expression itself
+    @(private) a-strict: async func(run: Interp, expression: Expr) -> Value {
+        for part in strict-parts(expression) {
+            if awaits(run, part) {
+                let value = wait a-eval(run, part);
+                if stopped(run) { return Value.unit; }
+                run.given.set(part, value);
+            }
+        }
+        eval(run, expression)
+    }
+
+    @(private) a-block: async func(run: Interp, block: Block) -> Value {
+        let value = Value.unit;
+        let owned = owned-writers(run, block);
+        for at in 0..block.stmts.len() {
+            let statement = block.stmts[at];
+            value = Value.unit;
+            match statement {
+                expr-stmt(expression-statement) => {
+                    let evaluated = wait a-eval(run, expression-statement.value);
+                    if expression-statement.is-value { value = evaluated; }
+                }
+                _ => { if stmt-awaits(run, statement) { wait a-exec(run, statement); } else { exec(run, statement); } }
+            }
+            // its own writers last used here closed (on a way out: each not closed yet)
+            for one in owned {
+                let (mark, bound, last) = one;
+                if bound <= at && (last == at || stopped(run) && last > at) { close-writer(run, mark); }
+            }
+            if stopped(run) { return Value.unit; }
+        }
+        value
+    }
+
+    // a block's own writers, as releases.yel closes them: each bound here from a stream-pair, only
+    // ever written to (not closed, given, kept, nor captured), with the statements that bind it and
+    // last use it
+    @(private) owned-writers: func(run: Interp, block: Block) -> list<tuple<Mark, s64, s64>> {
+        let out: list<tuple<Mark, s64, s64>> = [];
+        for at in 0..block.stmts.len() {
+            let (pattern, value) = match block.stmts[at] {
+                let-pattern(let-pattern) => (let-pattern.pattern, let-pattern.value),
+                _ => { continue; }
+            };
+            let made = match value.kind {
+                call(call) => call.name == "yel:std/streams.stream-pair",
+                _ => false,
+            };
+            if !made { continue; }
+            for mark in walk.pattern-marks(pattern) {
+                let last = at;
+                let mentioned = 0;
+                let written = 0;
+                for later in (at + 1)..block.stmts.len() {
+                    let here = false;
+                    for expression in walk.stmt-exprs(block.stmts[later], true) {
+                        if refers(run, expression, mark) {
+                            mentioned += 1;
+                            here = true;
+                        }
+                    }
+                    for expression in walk.stmt-exprs(block.stmts[later], false) {
+                        match expression.kind {
+                            method(method) => {
+                                if refers(run, method.target, mark) && (method.name.ends-with(".write") || method.name.ends-with(".write-all")) { written += 1; }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if here { last = later; }
+                }
+                if mentioned == written { out.push((mark, at, last)); }
+            }
+        }
+        out
+    }
+
+    @(private) refers: func(run: Interp, expression: Expr, mark: Mark) -> bool {
+        match expression.kind {
+            name(_) => match run.bindings.exprs.get(expression) {
+                some(found) => found == mark,
+                none => false,
+            },
+            _ => false,
+        }
+    }
+
+    @(private) close-writer: func(run: Interp, mark: Mark) {
+        match cell(run, mark) {
+            some(cell) => match cell.value {
+                writer(boxed) => streams.close(boxed.w),
+                _ => {}
+            },
+            none => {}
+        }
+    }
+
+    @(private) a-exec: async func(run: Interp, statement: Stmt) {
+        match statement {
+            let-stmt(let-statement) => {
+                let value = wait a-eval(run, let-statement.value);
+                if !stopped(run) { bind-mark(run, let-statement.mark, copied(value)); }
+            }
+            let-pattern(let-pattern) => {
+                let value = wait a-eval(run, let-pattern.value);
+                if !stopped(run) { let _ = bind(run, let-pattern.pattern, value); }
+            }
+            return-stmt(return-statement) => {
+                let value = wait a-eval(run, return-statement);
+                if !stopped(run) { run.flow = Flow.returned(value); }
+            }
+            expr-stmt(expression-statement) => { let _ = wait a-eval(run, expression-statement.value); }
+            assign(assignment) => {
+                let value = wait a-eval(run, assignment.value);
+                if stopped(run) { return; }
+                run.given.set(assignment.value, value);
+                assign(run, assignment);
+            }
+            assign-field(field-assignment) => {
+                if awaits(run, field-assignment.target) { run.given.set(field-assignment.target, wait a-eval(run, field-assignment.target)); }
+                if awaits(run, field-assignment.value) { run.given.set(field-assignment.value, wait a-eval(run, field-assignment.value)); }
+                if stopped(run) { return; }
+                assign-field(run, field-assignment);
+            }
+            loop-stmt(loop-statement) => {
+                loop {
+                    let _ = wait a-block(run, loop-statement.body);
+                    if !going(run) { break; }
+                }
+            }
+            for-stmt(for-statement) => wait a-for(run, for-statement),
+            _ => exec(run, statement),
+        }
+    }
+
+    // a for whose body may wait: as exec-for, each turn's body waited through
+    @(private) a-for: async func(run: Interp, for-statement: For) {
+        let start = wait a-eval(run, for-statement.start);
+        if stopped(run) { return; }
+        let items: list<Value> = [];
+        match for-statement.stop {
+            some(stop-expr) => {
+                let (from, to, kind) = range-bounds(start, wait a-eval(run, stop-expr));
+                let inclusive = for-statement.inclusive;
+                if range-empty(from, to, kind, inclusive) { return; }
+                let at = from;
+                loop {
+                    bind-mark(run, for-statement.mark, int-value(at, kind));
+                    let going-on = wait a-turn(run, for-statement.body);
+                    if !going-on || !range-more(at, to, kind, inclusive) { break; }
+                    at += 1;
+                }
+                return;
+            }
+            none => match start {
+                list(xs) => { items = xs.items; }
+                seq(generator) => {
+                    loop {
+                        match step(run, generator) {
+                            some(value) => {
+                                bind-mark(run, for-statement.mark, copied(value));
+                                if !(wait a-turn(run, for-statement.body)) { break; }
+                            }
+                            none => { break; }
+                        }
+                    }
+                    return;
+                }
+                _ => stop("yelc run: a for over what is no list"),
+            },
+        }
+        let at = 0;
+        loop {
+            if at >= items.len() { break; }
+            bind-mark(run, for-statement.mark, copied(items[at]));
+            if !(wait a-turn(run, for-statement.body)) { break; }
+            at += 1;
+        }
+    }
+
+    @(private) a-turn: async func(run: Interp, body: Block) -> bool {
+        let _ = wait a-block(run, body);
+        going(run)
+    }
+}

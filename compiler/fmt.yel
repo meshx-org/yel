@@ -50,7 +50,9 @@ resource Built { doc: Doc, forced: bool, }
 // the file: its source and tokens; the tree's walk position
 // angled: each token's, whether it is inside a type's <...> (a comma there separates no items)
 // failed: its brackets do not match (the file is left as it is)
-resource Fmt { src: string, toks: list<Token>, pos: s64, angled: list<bool>, failed: bool, }
+// (built: each group's layout once made, by its opening token: a hugged call's last group is laid
+// out again for the hug, so without it each level of hugged groups would double the work)
+resource Fmt { src: string, toks: list<Token>, pos: s64, angled: list<bool>, failed: bool, built: map<s64, Built>, }
 
 // a printing step: the layout, its indentation, whether its group is flat, and (a hugged call's
 // last group) that it breaks
@@ -82,41 +84,14 @@ module fmt {
     // is inside a type's <…> (a type's arguments or a func's type parameters: a comma there
     // separates no items)
     tokens-of: func(src: string, file: string) -> Fmt {
-        let context: Context = {
-            sources: [{ path: file, text: src, },],
-            errors: [],
-            input: file,
-            mode: "",
-            backend: "",
-            debug: false,
-            testing: false,
-            test-exports: false,
-            turns: false,
-            triple: "",
-            overlays: map.new(),
-            exits: false,
-            type-names: [],
-            uses: [],
-            modules: [],
-            declarations: [],
-            members: [],
-            locals: [],
-            bodies: [],
-            trees: map.new(),
-            cache: none,
-            interface: [],
-            func-texts: map.new(),
-            embed-names: map.new(),
-            embeds: map.new(),
-            symbols: symbols(),
-        };
-        let formatting: Fmt = { src: src, toks: [], pos: 0, angled: [], failed: false, };
+        let context = new-context(file);
+        context.sources.push({ path: file, text: src, });
+        let formatting: Fmt = { src: src, toks: [], pos: 0, angled: [], failed: false, built: map.new(), };
         let root = tree.root(grammar.parse-file(context, 0));
-        let lines: list<s64> = [0,];
-        for index in 0..src.len() { if src.byte-at(index) == 10 { lines.push(index + 1); } }
+        let lines = tree.line-starts(src);
         read-tokens(formatting, root, false, lines);
         let end = place(lines, src.len());
-        formatting.toks.push({ kind: TokenKind.eof, text: "", span: { source: 0, line: end.line, col: end.col, end-line: end.line, end-col: end.col, }, indent: -1, template: false, start: src.len(), end: src.len(), escaped: false, });
+        formatting.toks.push({ kind: TokenKind.eof, text: "", span: { source: 0, line: end.line, col: end.col, end-line: end.line, end-col: end.col, }, start: src.len(), end: src.len(), escaped: false, });
         formatting.angled.push(false);
         formatting
     }
@@ -164,8 +139,6 @@ module fmt {
             kind: kind,
             text: formatting.src.substring(start, end),
             span: { source: 0, line: first.line, col: first.col, end-line: last.line, end-col: last.col, },
-            indent: -1,
-            template: false,
             start: start,
             end: end,
             escaped: false,
@@ -175,14 +148,8 @@ module fmt {
 
     // the line and column of byte at (lines: where each starts)
     @(private) place: func(lines: list<s64>, at: s64) -> Span {
-        let low = 0;
-        let high = lines.len() - 1;
-        loop {
-            if low >= high { break; }
-            let middle = (low + high + 1) / 2;
-            if lines[middle] <= at { low = middle; } else { high = middle - 1; }
-        }
-        { source: 0, line: low + 1, col: at - lines[low] + 1, end-line: low + 1, end-col: at - lines[low] + 1, }
+        let (line, col) = tree.line-col(lines, at);
+        { source: 0, line: line, col: col, end-line: line, end-col: col, }
     }
 
     // ================================================================ the tree
@@ -218,14 +185,11 @@ module fmt {
     // an opening bracket's closing one; "" for any other token
     closing: func(token: Token) -> string {
         if token.kind != TokenKind.op { return ""; }
-        if token.text == "(" {
-            ")"
-        } else if token.text == "[" {
-            "]"
-        } else if token.text == "\{" {
-            "\}"
-        } else {
-            ""
+        match token.text {
+            "(" => ")",
+            "[" => "]",
+            "\{" => "\}",
+            _ => "",
         }
     }
 
@@ -336,13 +300,7 @@ module fmt {
     // whether a separator is a place a line may break (a line, or one further in: before && or ||)
     breaks: func(document: Doc) -> bool {
         match document {
-            line => true,
-            nest(nested) => {
-                match nested {
-                    line => true,
-                    _ => false,
-                }
-            }
+            line | nest(line) => true,
             _ => false,
         }
     }
@@ -387,7 +345,16 @@ module fmt {
                 // a string over lines (a multiline one) ends the line it starts
                 { doc: Doc.text(written), forced: find-byte(written, 10) != none, }
             }
-            group(grouped) => group-doc(formatting, grouped),
+            group(grouped) => {
+                match formatting.built.get(grouped.open) {
+                    some(known) => known,
+                    none => {
+                        let made = group-doc(formatting, grouped);
+                        formatting.built.set(grouped.open, made);
+                        made
+                    }
+                }
+            }
         }
     }
 
@@ -430,20 +397,16 @@ module fmt {
         // a closure ({ params -> body }): its params' commas make it no list
         let arrow = if open == "\{" { closure-arrow(formatting, grouped) } else { -1 };
         if arrow >= 0 { return closure-doc(formatting, grouped, arrow); }
-        let is-list = false;
-        for part in items { if is-comma(formatting, part) { is-list = true; } }
+        let is-list = items.any({ part -> is-comma(formatting, part) });
         let is-block = open == "\{" && !is-list;
         // how the author broke a [] or {} over lines is kept; a () is laid out afresh (but around a
         // comment)
         let written = line-of(formatting, first(items[0])) > end-line(formatting, grouped.open)
-            || line-of(formatting, grouped.close) > end-line(formatting, last(items[items.len() - 1]));
+            || line-of(formatting, grouped.close) > end-line(formatting, last(items.last()));
         for index in 1..items.len() {
             if line-of(formatting, first(items[index])) > end-line(formatting, last(items[index - 1])) { written = true; }
         }
-        if open == "(" {
-            written = false;
-            for part in items { if is-comment(formatting, part) { written = true; } }
-        }
+        if open == "(" { written = items.any({ part -> is-comment(formatting, part) }); }
         let content = if written {
             lines(formatting, items)
         } else {
@@ -453,7 +416,7 @@ module fmt {
         // a list broken gets a comma after its last item (but after a block, as match arms write
         // it)
         let tail = Doc.text("");
-        let end = items[items.len() - 1];
+        let end = items.last();
         if is-list && !is-comma(formatting, end) && !is-comment(formatting, end) && !ends-block(formatting, end) {
             tail = Doc.ifbreak(",");
         }
@@ -564,14 +527,14 @@ module fmt {
         }
         // (on one line however long: a break between params would read as a list)
         head = [flattened(Doc.concat(head)),];
-        let body = items.slice(arrow + 1, items.len());
+        let body = items.tail(arrow + 1);
         if body.len() == 0 {
             head.push(Doc.text(" " + raw(formatting, grouped.close)));
             return { doc: Doc.concat(head), forced: head-forced, };
         }
         // the body broken as its author broke it over lines, else laid out afresh
         let written = line-of(formatting, first(body[0])) > end-line(formatting, last(items[arrow]))
-            || line-of(formatting, grouped.close) > end-line(formatting, last(body[body.len() - 1]));
+            || line-of(formatting, grouped.close) > end-line(formatting, last(body.last()));
         for index in 1..body.len() {
             if line-of(formatting, first(body[index])) > end-line(formatting, last(body[index - 1])) { written = true; }
         }
@@ -592,21 +555,10 @@ module fmt {
     flattened: func(document: Doc) -> Doc {
         match document {
             line => Doc.text(" "),
-            softline => Doc.text(""),
-            ifbreak(_) => Doc.text(""),
-            concat(parts) => {
-                let out: list<Doc> = [];
-                for part in parts { out.push(flattened(part)); }
-                Doc.concat(out)
-            }
-            nest(inner) => flattened(inner),
-            opening-break(inner) => flattened(inner),
+            softline | ifbreak(_) => Doc.text(""),
+            concat(parts) | fill(parts) => Doc.concat(parts.map(flattened)),
+            nest(inner) | opening-break(inner) => flattened(inner),
             group(grouped) => flattened(grouped.doc),
-            fill(parts) => {
-                let out: list<Doc> = [];
-                for index in 0..parts.len() { out.push(flattened(parts[index])); }
-                Doc.concat(out)
-            }
             _ => document,
         }
     }
@@ -733,21 +685,11 @@ module fmt {
                 line => { if command.flat { emit(output, " "); } else { newline(output, command.indent); } }
                 softline => { if !command.flat { newline(output, command.indent); } }
                 hardline => newline(output, command.indent),
-                opening-break(broken) => stack.push({
-                    doc: broken,
-                    indent: command.indent,
-                    flat: command.flat,
-                    must-break: false,
-                }),
+                opening-break(broken) => stack.push(step(broken, command, command.flat)),
                 ifbreak(written) => { if !command.flat { emit(output, written); } }
                 concat(ds) => {
                     for index in 0..ds.len() {
-                        stack.push({
-                            doc: ds[ds.len() - 1 - index],
-                            indent: command.indent,
-                            flat: command.flat,
-                            must-break: false,
-                        });
+                        stack.push(step(ds[ds.len() - 1 - index], command, command.flat));
                     }
                 }
                 nest(nested) => stack.push({
@@ -763,90 +705,42 @@ module fmt {
                     let flat = fits(width() - column(output), content, []);
                     if parts.len() >= 3 {
                         let two = Doc.concat([content, parts[1], parts[2],]);
-                        let rest: list<Doc> = [];
-                        for index in 2..parts.len() { rest.push(parts[index]); }
-                        stack.push({
-                            doc: Doc.fill(rest),
-                            indent: command.indent,
-                            flat: command.flat,
-                            must-break: false,
-                        });
+                        stack.push(step(Doc.fill(parts.tail(2)), command, command.flat));
                         let sep-flat = command.flat || fits-opening(width() - column(output), two);
-                        stack.push({
-                            doc: parts[1],
-                            indent: command.indent,
-                            flat: sep-flat,
-                            must-break: false,
-                        });
+                        stack.push(step(parts[1], command, sep-flat));
                     }
-                    stack.push({
-                        doc: content,
-                        indent: command.indent,
-                        flat: command.flat || flat,
-                        must-break: false,
-                    });
+                    stack.push(step(content, command, command.flat || flat));
                 }
                 group(gr) => {
                     if gr.forced {
-                        stack.push({
-                            doc: gr.doc,
-                            indent: command.indent,
-                            flat: false,
-                            must-break: false,
-                        });
-                    }
-                    else if command.flat {
-                        stack.push({
-                            doc: gr.doc,
-                            indent: command.indent,
-                            flat: true,
-                            must-break: false,
-                        });
-                    }
-                    else if !command.must-break && fits(width() - column(output), gr.doc, stack) {
-                        stack.push({
-                            doc: gr.doc,
-                            indent: command.indent,
-                            flat: true,
-                            must-break: false,
-                        });
+                        stack.push(step(gr.doc, command, false));
+                    } else if command.flat {
+                        stack.push(step(gr.doc, command, true));
+                    } else if !command.must-break && fits(width() - column(output), gr.doc, stack) {
+                        stack.push(step(gr.doc, command, true));
                     } else if gr.hug && fits-open(width() - column(output), gr.prefix, gr.last) {
-                        stack.push({
-                            doc: gr.suffix,
-                            indent: command.indent,
-                            flat: true,
-                            must-break: false,
-                        });
-                        stack.push({
-                            doc: gr.last,
-                            indent: command.indent,
-                            flat: false,
-                            must-break: true,
-                        });
-                        stack.push({
-                            doc: gr.prefix,
-                            indent: command.indent,
-                            flat: true,
-                            must-break: false,
-                        });
+                        // the call on its line, only its last group broken
+                        stack.push(step(gr.suffix, command, true));
+                        stack.push({ doc: gr.last, indent: command.indent, flat: false, must-break: true, });
+                        stack.push(step(gr.prefix, command, true));
                     } else {
-                        stack.push({
-                            doc: gr.doc,
-                            indent: command.indent,
-                            flat: false,
-                            must-break: false,
-                        });
+                        stack.push(step(gr.doc, command, false));
                     }
                 }
             }
         }
         newline(output, 0);
         // the file ends in one line break
-        let count = output.lines.len();
-        for index in 0..count {
-            if count - index - 1 > 0 && output.lines[output.lines.len() - 1] == "" { output.lines.pop(); }
+        loop {
+            if output.lines.len() <= 1 || output.lines.last() != "" { break; }
+            output.lines.pop();
         }
-        reflow(output.lines).join(from-byte(10)) + from-byte(10)
+        "{reflow(output.lines).join("\n")}\n"
+    }
+
+    // a printing step of a part of command's layout: at its indentation, flat or not
+    @(private) step: func(doc: Doc, command: Cmd, flat: bool) -> Cmd {
+        { doc: doc, indent: command.indent, flat: flat, must-break: false, }
     }
 
     // ================================================================ comments
@@ -868,7 +762,7 @@ module fmt {
                 let wide = false;
                 for following in index..lines.len() {
                     if end == following && comment-indent(lines[following]) == indent {
-                        if display-width(lines[following]) > width() { wide = true; }
+                        if format.char-count(lines[following]) > width() { wide = true; }
                         end = following + 1;
                     }
                 }
@@ -899,10 +793,10 @@ module fmt {
     // written as "//" alone, with more than one space after it, or as a label (// error: ...) kept
     // as it is
     fill: func(lines: list<string>, from: s64, to: s64, indent: s64, out: list<string>) {
-        let lead = spaces(indent) + "//";
+        let lead = " ".repeat(indent) + "//";
         let words: list<string> = [];
         for index in from..to {
-            let body = lines[index].substring(indent + 2, lines[index].len());
+            let body = lines[index].tail(indent + 2);
             let plain = body.len() > 1 && body.byte-at(0) == 32 && body.byte-at(1) != 32
                 && !is-label(body);
             if plain {
@@ -928,7 +822,7 @@ module fmt {
         false
     }
 
-    // the words of s (split at spaces) onto words
+    // the words of a line (split at spaces) onto words
     split-words: func(line: string, words: list<string>) {
         let start = 0;
         let length = line.len();
@@ -944,7 +838,7 @@ module fmt {
         let cur = lead;
         let empty = true;
         for word in words {
-            if !empty && display-width(cur) + 1 + display-width(word) > width() {
+            if !empty && format.char-count(cur) + 1 + format.char-count(word) > width() {
                 out.push(cur);
                 cur = lead;
                 empty = true;
@@ -961,17 +855,15 @@ module fmt {
     emit: func(output: Out, written: string) {
         if written == "" { return; }
         if !output.started {
-            output.cur.push(spaces(output.indent));
+            output.cur.push(" ".repeat(output.indent));
             output.col = output.indent;
             output.started = true;
         }
         output.cur.push(written);
-        let nl = last-newline-at(written);
-        if nl >= 0 {
-            output.col = display-width(written.substring(nl + 1, written.len()));
-        } else {
-            output.col += display-width(written);
-        }
+        output.col = match written.find-last("\n") {
+            some(nl) => format.char-count(written.tail(nl + 1)),
+            none => output.col + format.char-count(written),
+        };
     }
 
     newline: func(output: Out, indent: s64) {
@@ -980,30 +872,6 @@ module fmt {
         output.col = 0;
         output.indent = indent;
         output.started = false;
-    }
-
-    spaces: func(count: s64) -> string {
-        let out: list<string> = [];
-        for step in 0..count { out.push(" "); }
-        out.join("")
-    }
-
-    last-newline-at: func(line: string) -> s64 {
-        let length = line.len();
-        for index in 0..length {
-            if line.byte-at(length - 1 - index) == 10 { return length - 1 - index; }
-        }
-        -1
-    }
-
-    // columns: characters, not bytes (a UTF-8 continuation byte adds none)
-    display-width: func(line: string) -> s64 {
-        let columns = 0;
-        for index in 0..line.len() {
-            let byte = line.byte-at(index);
-            if byte < 128 || byte >= 192 { columns += 1; }
-        }
-        columns
     }
 
     // whether doc, flat, and what follows it up to the next line break fits in w columns
@@ -1038,7 +906,7 @@ module fmt {
             match command {
                 text(written) => {
                     let nl = find-byte(written, 10).unwrap-or(-1);
-                    left -= display-width(if nl >= 0 { written.substring(0, nl) } else { written });
+                    left -= format.char-count(if nl >= 0 { written.substring(0, nl) } else { written });
                     if left < 0 { return false; }
                     if nl >= 0 { return true; }
                 }
@@ -1057,7 +925,7 @@ module fmt {
                 }
                 ifbreak(written) => {
                     if !flat {
-                        left -= display-width(written);
+                        left -= format.char-count(written);
                         if left < 0 { return false; }
                     }
                 }

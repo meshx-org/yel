@@ -1,0 +1,16 @@
+// ---
+// description: expect.equal tells two maps apart by their entries, not their lengths alone
+// features: [testing, map]
+// ---
+from "std:testing" include expect;
+
+main: func() {
+    let a: map<string, s32> = map.new();
+    a.set("x", 1);
+    let b: map<string, s32> = map.new();
+    b.set("y", 2);
+    expect.not-equal(a, b);
+    let c: map<string, s32> = map.new();
+    c.set("x", 1);
+    expect.equal(a, c);
+}

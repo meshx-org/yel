@@ -1,5 +1,5 @@
-// Options: the value, or another where there is none (unwrap-or), and whether there is
-// one
+// Options: the value, or another where there is none (unwrap-or, or), whether there is one, and
+// the value made into another (map, and-then) or into a result (ok-or)
 
 module option {
     unwrap-or: func<T>(value: option<T>, otherwise: T) -> T {
@@ -17,4 +17,36 @@ module option {
     }
 
     is-none: func<T>(value: option<T>) -> bool { !is-some(value) }
+
+    // the value made into another by f; none where there is none
+    map: func<T, U>(value: option<T>, f: func(T) -> U) -> option<U> {
+        match value {
+            some(inner) => some(f(inner)),
+            none => none,
+        }
+    }
+
+    // the option f makes of the value; none where there is none
+    and-then: func<T, U>(value: option<T>, f: func(T) -> option<U>) -> option<U> {
+        match value {
+            some(inner) => f(inner),
+            none => none,
+        }
+    }
+
+    // value where there is one, else otherwise
+    or: func<T>(value: option<T>, otherwise: option<T>) -> option<T> {
+        match value {
+            some(_) => value,
+            none => otherwise,
+        }
+    }
+
+    // ok of the value; err(error) where there is none
+    ok-or: func<T, E>(value: option<T>, error: E) -> result<T, E> {
+        match value {
+            some(inner) => ok(inner),
+            none => err(error),
+        }
+    }
 }

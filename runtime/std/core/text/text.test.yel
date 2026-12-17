@@ -83,4 +83,50 @@ module text-tests {
         expect.equal(letters.slice(1, 3), ["b", "c",]);
         expect.equal(letters.reverse(), ["c", "b", "a",]);
     }
+
+    @(test) cuts-and-pads: func() {
+        expect.holds("".is-empty());
+        expect.holds(!"a".is-empty());
+        expect.equal("yel:std/list.push".tail(13), "push");
+        expect.equal("abc".tail(9), "");
+        expect.equal("yel:std/list.push".strip-prefix("yel:std/"), some("list.push"));
+        expect.none("list.push".strip-prefix("yel:"));
+        expect.equal("main.yel".strip-suffix(".yel"), some("main"));
+        expect.none("main.c".strip-suffix(".yel"));
+        expect.equal("name=value=more".split-once("="), some(("name", "value=more")));
+        expect.none("name".split-once("="));
+        // padded by chars, as "{s:>3}" pads
+        expect.equal("é".pad-start(3, "*"), "**é");
+        expect.equal("é".pad-end(3, "*"), "é**");
+        expect.equal("é".pad-start(3, "*"), "{"é":*>3}");
+    }
+
+    @(test) lists-grow-and-shrink: func() {
+        let xs: list<s32> = [];
+        expect.holds(xs.is-empty());
+        xs.extend([1, 2, 3,]);
+        xs.extend(xs.copy());
+        expect.equal(xs, [1, 2, 3, 1, 2, 3,]);
+        expect.equal(xs.last(), 3);
+        expect.equal(xs.remove(1), 2);
+        expect.equal(xs, [1, 3, 1, 2, 3,]);
+        xs.insert(0, 9);
+        xs.insert(xs.len(), 8);
+        xs.insert(2, 7);
+        expect.equal(xs, [9, 1, 7, 3, 1, 2, 3, 8,]);
+        expect.equal(xs.tail(5), [2, 3, 8,]);
+        expect.equal(xs.tail(20), []);
+        let copied = xs.copy();
+        copied.push(0);
+        expect.equal(xs.len(), 8);
+        expect.equal(concat([1, 2,], [3,]), [1, 2, 3,]);
+    }
+
+    @(test) lists-find: func() {
+        let words = ["the", "quick", "brown", "fox",];
+        expect.equal(words.find({ word -> word.len() == 5 }), some("quick"));
+        expect.none(words.find({ word -> word.len() > 5 }));
+        expect.equal(words.find-index({ word -> word.starts-with("b") }), 2);
+        expect.equal(words.find-index({ word -> word == "dog" }), -1);
+    }
 }

@@ -33,7 +33,7 @@ module async {
     @c(name = "yel_async_wake") wake-task: extern func(task: future<()>);
 
     // a future no one waits for any more: the host's end let go (the compiler's, where a local
-    // holding one is last used: compiler/ends.yel)
+    // holding one is last used: compiler/releases.yel)
     @c(name = "yel_future_release") release-future: extern func<T>(f: future<T>);
 
     // YEL_ASYNC_TRACE's: the tasks still waiting and on what (a deadlock: told before the program

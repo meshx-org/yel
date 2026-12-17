@@ -156,7 +156,7 @@ module symbols {
                 let written = if place.line - 1 < lines.len() { lines[place.line - 1].substring(place.col - 1, place.end-col - 1) } else { "" };
                 wait rpc.reply(state.connection, id, json.object([
                     ("range", check.range(state, checked.texts, place)),
-                    ("placeholder", json.value.text(if written.starts-with("%") { written.substring(1, written.len()) } else { written })),
+                    ("placeholder", json.value.text(written.strip-prefix("%").unwrap-or(written))),
                 ]));
             }
             err(why) => wait rpc.reply-error(state.connection, id, REQUEST-FAILED, why),
@@ -173,8 +173,7 @@ module symbols {
                 let by-file: map<string, list<json.value>> = map.new();
                 for edit in edits {
                     let uri = check.file-uri(edit.place.path);
-                    if !by-file.has(uri) { by-file.set(uri, []); }
-                    by-file[uri].push(json.object([("range", check.range(state, checked.texts, edit.place)), ("newText", json.value.text(edit.text)),]));
+                    by-file.get-or-add(uri, { -> [] }).push(json.object([("range", check.range(state, checked.texts, edit.place)), ("newText", json.value.text(edit.text)),]));
                 }
                 let changes: list<tuple<string, json.value>> = [];
                 for uri in by-file.keys() { changes.push((uri, json.value.array(by-file[uri]))); }

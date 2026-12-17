@@ -43,7 +43,7 @@ resource Groups {
     // is written is its own field, which its registrar tells of (observed: those types; none when
     // not observing)
     observing: bool,
-    observed: map<Name, bool>,
+    observed: set<Name>,
     apart: list<bool>,
     // moved to the host (given a WIT func: a stream's or a future's end leaves the component)
     moved: list<bool>,
@@ -55,6 +55,8 @@ resource Groups {
     loop-parent: list<s64>,
     records: list<s64>,
     record-loops: list<s64>,
+    // the locals the func's body assigns (found once, where first asked: func-param)
+    assigned: option<set<s64>>,
 }
 
 // what a call does with its arguments (by index): kept, written, given back; moved to the host
@@ -100,14 +102,14 @@ resource Facts {
     wit: set<Name>,
     // what each extern does, by its C name (flow.derive)
     externs: map<string, RuntimeEffect>,
-    pointer-types: map<Name, bool>,
+    pointer-types: set<Name>,
     // the variants held by value (not pointers: each holds what its payloads hold), with their
     // payloads
     value-payloads: map<Name, list<Type>>,
     // the @(observable) resources
-    observable-types: map<Name, bool>,
+    observable-types: set<Name>,
     // the named types that may hold a func value (a closure's environment with it)
-    func-holders: map<Name, bool>,
+    func-holders: set<Name>,
     groups: map<Name, Groups>,
     callees: map<Name, list<Name>>,
     // what was found once and asked again: a call's flow, by its callee's C name (a yel func's
@@ -123,7 +125,7 @@ resource Facts {
 
 module opt {
     // whether a value of type t may hold a func value (holders: the named types that may)
-    holds-funcs: func(holders: map<Name, bool>, given: Type) -> bool {
+    holds-funcs: func(holders: set<Name>, given: Type) -> bool {
         match given {
             func-type(_) => true,
             named(written) => holders.has(written),
@@ -142,15 +144,9 @@ module opt {
 
     holds-pointers: func(facts: Facts, given: Type) -> bool {
         match given {
-            string-type => true,
-            buffer-type => true,
-            // a closure's environment
-            func-type(_) => true,
-            list-type(_) => true,
-            map-type(_) => true,
-            future-type(_) => true,
-            seq-type(_) => true,
-            stream-type(_) => true,
+            // (a func's: a closure's environment)
+            string-type | buffer-type | func-type(_) | list-type(_) | map-type(_)
+                | future-type(_) | seq-type(_) | stream-type(_) => true,
             named(written) => facts.pointer-types.has(written) || facts.value-payloads.get-or(written, []).any({ item -> holds-pointers(facts, item) }),
             _ => any-child(given, { item -> holds-pointers(facts, item) }),
         }
@@ -172,12 +168,10 @@ module opt {
     holds-mutable: func(facts: Facts, given: Type) -> bool {
         match given {
             string-type => false,
-            option-type(_) => any-child(given, { item -> holds-mutable(facts, item) }),
-            result-type(_) => any-child(given, { item -> holds-mutable(facts, item) }),
-            tuple-type(_) => any-child(given, { item -> holds-mutable(facts, item) }),
-            union-type(_) => any-child(given, { item -> holds-mutable(facts, item) }),
-            anon-record(_) => any-child(given, { item -> holds-mutable(facts, item) }),
-            fixed-list(_) => any-child(given, { item -> holds-mutable(facts, item) }),
+            option-type(_) | result-type(_) | tuple-type(_) | union-type(_) | anon-record(_)
+                | fixed-list(_) => {
+                any-child(given, { item -> holds-mutable(facts, item) })
+            }
             // a variant held by value, as a tuple of its payloads
             named(written) => if facts.value-payloads.has(written) {
                 facts.value-payloads[written].any({ item -> holds-mutable(facts, item) })
@@ -203,13 +197,10 @@ module opt {
         let merged-root = find(gr, other);
         if kept-root == merged-root { return; }
         gr.parent[merged-root] = kept-root;
-        if gr.escapes[merged-root] { gr.escapes[kept-root] = true; }
-        if gr.returned[merged-root] { gr.returned[kept-root] = true; }
-        if gr.stale[merged-root] { gr.stale[kept-root] = true; }
-        if gr.outside[merged-root] { gr.outside[kept-root] = true; }
-        if gr.written[merged-root] { gr.written[kept-root] = true; }
-        if gr.moved[merged-root] { gr.moved[kept-root] = true; }
-        for holder in gr.holders[merged-root] { gr.holders[kept-root].push(holder); }
+        for flags in [gr.escapes, gr.returned, gr.stale, gr.outside, gr.written, gr.moved,] {
+            if flags[merged-root] { flags[kept-root] = true; }
+        }
+        gr.holders[kept-root].extend(gr.holders[merged-root]);
         for parameter in gr.holding-params[merged-root] {
             if !gr.holding-params[kept-root].contains(parameter) { gr.holding-params[kept-root].push(parameter); }
         }
@@ -218,11 +209,21 @@ module opt {
         }
     }
 
-    // what n reads is given a func value parameter's call (l)
-    lend: func(gr: Groups, node: Node, borrowed: Lend) {
+    // the locals n reads
+    locals-read: func(node: Node) -> list<s64> {
         let read: list<s64> = [];
         reads(node, read);
-        for local-index in read {
+        read
+    }
+
+    // what n reads, its groups flagged (one of a Groups' lists: escapes, returned, moved)
+    flag-read: func(gr: Groups, flags: list<bool>, node: Node) {
+        for local-index in locals-read(node) { flags[find(gr, local-index)] = true; }
+    }
+
+    // what n reads is given a func value parameter's call (l)
+    lend: func(gr: Groups, node: Node, borrowed: Lend) {
+        for local-index in locals-read(node) {
             let root = find(gr, local-index);
             if !gr.lent[root].contains(borrowed) { gr.lent[root].push(borrowed); }
         }
@@ -230,20 +231,31 @@ module opt {
 
     // the position of the parameter a func value node is (a parameter's local never assigned in
     // the body: still its caller's value), else -1
-    func-param: func(function: IrFunc, node: Node) -> s64 {
+    func-param: func(gr: Groups, function: IrFunc, node: Node) -> s64 {
         let local-index = match node.kind {
             local(read-index) => read-index,
             _ => { return -1; }
         };
         let at = function.params.index-of(local-index);
-        if at < 0 { return -1; }
-        for node in flatten(function.body) {
-            match node.kind {
-                assign(assigned) => { if assigned.dest == local-index { return -1; } }
-                _ => {}
+        if at < 0 || assigned-locals(gr, function).has(local-index) { return -1; }
+        at
+    }
+
+    @(private) assigned-locals: func(gr: Groups, function: IrFunc) -> set<s64> {
+        match gr.assigned {
+            some(known) => known,
+            none => {
+                let found: set<s64> = set.new();
+                for node in flatten(function.body) {
+                    match node.kind {
+                        assign(assigned) => found.add(assigned.dest),
+                        _ => {}
+                    }
+                }
+                gr.assigned = some(found);
+                found
             }
         }
-        at
     }
 
     // the closure a func value node is made of (its lifted func's C name): a closure literal, or a
@@ -356,40 +368,25 @@ module opt {
     }
 
     // what n reads is given back
-    give-back: func(gr: Groups, node: Node) {
-        let read: list<s64> = [];
-        reads(node, read);
-        for local-index in read { gr.returned[find(gr, local-index)] = true; }
-    }
+    give-back: func(gr: Groups, node: Node) { flag-read(gr, gr.returned, node); }
 
     // d may hold what n reads
     flow: func(gr: Groups, local-index: s64, node: Node) {
-        let read: list<s64> = [];
-        reads(node, read);
-        for read-index in read { join(gr, local-index, read-index); }
+        for read-index in locals-read(node) { join(gr, local-index, read-index); }
     }
 
     // what n reads leaves the func
-    escape: func(gr: Groups, node: Node) {
-        let read: list<s64> = [];
-        reads(node, read);
-        for local-index in read { gr.escapes[find(gr, local-index)] = true; }
-    }
+    escape: func(gr: Groups, node: Node) { flag-read(gr, gr.escapes, node); }
 
     // what n reads is held by what holder reads (kept in it; where holder reads no local, the
     // value escapes: a field's, a temporary's)
     hold: func(gr: Groups, node: Node, holder: Node) {
-        let held: list<s64> = [];
-        reads(node, held);
-        let by: list<s64> = [];
-        reads(holder, by);
+        let by = locals-read(holder);
         if by.len() == 0 {
             escape(gr, node);
             return;
         }
-        for held-local in held {
-            for holding-local in by { gr.holders[find(gr, held-local)].push(holding-local); }
-        }
+        for held-local in locals-read(node) { gr.holders[find(gr, held-local)].extend(by); }
     }
 
     // what holds each group, followed to the end: a group held by one that escapes, is given back
@@ -444,7 +441,7 @@ module opt {
             owners: [],
             lent: [],
             observing: observing,
-            observed: if observing { facts.observable-types } else { map.new() },
+            observed: if observing { facts.observable-types } else { set.new() },
             apart: [],
             moved: [],
             holders: [],
@@ -453,6 +450,7 @@ module opt {
             loop-parent: [0,],
             records: [],
             record-loops: [],
+            assigned: none,
         };
         for local-index in 0..function.locals.len() {
             gr.parent.push(local-index);
@@ -550,7 +548,7 @@ module opt {
             // a func value's call: any argument may escape, the result be any of them (or anything)
             // (a func value parameter's call: what it does, its caller's closure says)
             call-ref(called) => {
-                let through = func-param(function, called.callee);
+                let through = func-param(gr, function, called.callee);
                 for position in 0..called.args.len() {
                     if through >= 0 {
                         lend(gr, called.args[position], { param: through, position: position, });
@@ -571,11 +569,7 @@ module opt {
                 let cf = call-flow(facts, called);
                 for index in 0..called.args.len() {
                     let argument = called.args[index];
-                    if cf.moved {
-                        let read: list<s64> = [];
-                        reads(argument, read);
-                        for read-index in read { gr.moved[find(gr, read-index)] = true; }
-                    }
+                    if cf.moved { flag-read(gr, gr.moved, argument); }
                     if cf.keeps[index] { escape(gr, argument); }
                     for kept in cf.kept-in[index] { hold(gr, argument, called.args[kept]); }
                     let writes = if gr.observing { cf.changes[index] } else { cf.writes[index] };
@@ -590,7 +584,7 @@ module opt {
                             continue;
                         }
                         let value = called.args[borrowed.param];
-                        let on = func-param(function, value);
+                        let on = func-param(gr, function, value);
                         if on >= 0 {
                             lend(gr, argument, { param: on, position: borrowed.position, });
                         } else {
@@ -648,19 +642,8 @@ module opt {
     // a call's flow, found (call-flow keeps it: what it gives is only read)
     find-call-flow: func(facts: Facts, called: CallNode) -> CallFlow {
         let count = called.args.len();
+        if facts.wit.has(called.name) { return uniform-flow(count, false, true, true); }
         let cf: CallFlow = { keeps: [], kept-in: [], writes: [], changes: [], gives: [], lent: [], moved: false, new-result: true, };
-        if facts.wit.has(called.name) {
-            cf.moved = true;
-            for step in 0..count {
-                cf.keeps.push(false);
-                cf.kept-in.push([]);
-                cf.writes.push(false);
-                cf.changes.push(false);
-                cf.gives.push(false);
-                cf.lent.push([]);
-            }
-            return cf;
-        }
         if called.key == "" {
             let runtime-effect = flow.call-effect(facts.externs, called.c-name);
             let skipped = type-args-before(called.args);
@@ -672,8 +655,9 @@ module opt {
                     for kept in flow.kept-in(runtime-effect, index - skipped) { holders.push(kept + skipped); }
                 }
                 cf.kept-in.push(holders);
-                cf.writes.push(index >= skipped && flow.writes(runtime-effect, index - skipped));
-                cf.changes.push(index >= skipped && flow.writes(runtime-effect, index - skipped));
+                let writes = index >= skipped && flow.writes(runtime-effect, index - skipped);
+                cf.writes.push(writes);
+                cf.changes.push(writes);
                 cf.gives.push(index >= skipped && flow.gives(runtime-effect, index - skipped));
                 cf.lent.push([]);
             }
@@ -681,21 +665,10 @@ module opt {
             return cf;
         }
         let begun = starts-at(called.c-name, 0, "s_");
-        let step = if begun { intern("u" + called.c-name.substring(1, called.c-name.len())) } else { called.name };
+        let step = if begun { intern("u" + called.c-name.tail(1)) } else { called.name };
         let start = begun && facts.param-escapes.has(step);
         let key = if start { step } else { called.name };
-        if !facts.param-escapes.has(key) {
-            for step in 0..count {
-                cf.keeps.push(true);
-                cf.kept-in.push([]);
-                cf.writes.push(true);
-                cf.changes.push(true);
-                cf.gives.push(true);
-                cf.lent.push([]);
-            }
-            cf.new-result = false;
-            return cf;
-        }
+        if !facts.param-escapes.has(key) { return uniform-flow(count, true, false, false); }
         let esc = facts.param-escapes[key];
         let kept-in = facts.param-kept-in[key];
         let ws = facts.param-writes[key];
@@ -713,6 +686,30 @@ module opt {
             cf.gives.push(start || index >= gives.len() || gives[index]);
         }
         cf.new-result = start || facts.fresh-result[key];
+        cf
+    }
+
+    // the flow of a call that does one thing with each of its arguments: keeps, writes and gives
+    // back each (each) or none, its result new or not, and all moved to the host or none
+    @(private) uniform-flow: func(count: s64, each: bool, new-result: bool, moved: bool) -> CallFlow {
+        let cf: CallFlow = {
+            keeps: [],
+            kept-in: [],
+            writes: [],
+            changes: [],
+            gives: [],
+            lent: [],
+            moved: moved,
+            new-result: new-result,
+        };
+        for step in 0..count {
+            cf.keeps.push(each);
+            cf.kept-in.push([]);
+            cf.writes.push(each);
+            cf.changes.push(each);
+            cf.gives.push(each);
+            cf.lent.push([]);
+        }
         cf
     }
 
@@ -822,17 +819,19 @@ module opt {
         let keys: list<Name> = [];
         for function in funcs {
             let zeros: list<bool> = [];
-            for parameter in function.params { zeros.push(false); }
-            facts.param-escapes.set(function.name, zeros);
             let none-in: list<list<s64>> = [];
-            for parameter in function.params { none-in.push([]); }
-            facts.param-kept-in.set(function.name, none-in);
-            facts.param-gives.set(function.name, zeros.slice(0, zeros.len()));
-            facts.param-writes.set(function.name, zeros.slice(0, zeros.len()));
             let none-lent: list<list<Lend>> = [];
-            for parameter in function.params { none-lent.push([]); }
+            for parameter in function.params {
+                zeros.push(false);
+                none-in.push([]);
+                none-lent.push([]);
+            }
+            facts.param-escapes.set(function.name, zeros);
+            facts.param-kept-in.set(function.name, none-in);
+            facts.param-gives.set(function.name, zeros.copy());
+            facts.param-writes.set(function.name, zeros.copy());
             facts.param-lent.set(function.name, none-lent);
-            facts.param-changes.set(function.name, zeros.slice(0, zeros.len()));
+            facts.param-changes.set(function.name, zeros.copy());
             facts.fresh-result.set(function.name, true);
             facts.new-top.set(function.name, true);
             keys.push(function.name);
@@ -868,14 +867,16 @@ module opt {
         let top = facts.new-top[name] && returns-new(gr, function);
         let env = function.env-param >= 0 && gr.escapes[find(gr, function.env-param)];
         let changed = !same(esc, facts.param-escapes[name]) || !same(gives, facts.param-gives[name])
-            || !same(ws, facts.param-writes[name]) || !same-lent(lent, facts.param-lent[name]) || !same(cs, facts.param-changes[name]) || fresh != facts.fresh-result[name] || top != facts.new-top[name] || !same-in(kept-in, facts.param-kept-in[name])
+            || !same(ws, facts.param-writes[name]) || !same-sets(lent, facts.param-lent[name])
+            || !same(cs, facts.param-changes[name]) || fresh != facts.fresh-result[name]
+            || top != facts.new-top[name] || !same-sets(kept-in, facts.param-kept-in[name])
             || env != facts.env-escapes.get-or(name, false);
         facts.env-escapes.set(name, env);
         // a call of it found again (and of its start, an async func's step's)
         if changed {
             facts.flows.remove(name);
             let text = name-text(name);
-            if starts-at(text, 0, "u_") { facts.flows.remove(intern("s" + text.substring(1, text.len()))); }
+            if starts-at(text, 0, "u_") { facts.flows.remove(intern("s" + text.tail(1))); }
         }
         facts.param-escapes.set(name, esc);
         facts.param-kept-in.set(name, kept-in);
@@ -902,11 +903,8 @@ module opt {
         for node in flatten(function.body) {
             match node.kind {
                 return(returned) => {
-                    let read: list<s64> = [];
-                    reads(returned, read);
-                    for local-index in read {
-                        if gr.stale[find(gr, local-index)] { return false; }
-                    }
+                    let stale = locals-read(returned).any({ local-index -> gr.stale[find(gr, local-index)] });
+                    if stale { return false; }
                 }
                 _ => {}
             }
@@ -914,24 +912,13 @@ module opt {
         true
     }
 
-    same-in: func(one: list<list<s64>>, other: list<list<s64>>) -> bool {
+    // whether two lists of sets are one: each set as long as the other's, and each item of it in
+    // the other (in any order)
+    same-sets: func<T>(one: list<list<T>>, other: list<list<T>>) -> bool {
         if one.len() != other.len() { return false; }
         for index in 0..one.len() {
             if one[index].len() != other[index].len() { return false; }
-            for item in one[index] {
-                if !other[index].contains(item) { return false; }
-            }
-        }
-        true
-    }
-
-    same-lent: func(one: list<list<Lend>>, other: list<list<Lend>>) -> bool {
-        if one.len() != other.len() { return false; }
-        for index in 0..one.len() {
-            if one[index].len() != other[index].len() { return false; }
-            for borrowed in one[index] {
-                if !other[index].contains(borrowed) { return false; }
-            }
+            if !one[index].all({ item -> other[index].contains(item) }) { return false; }
         }
         true
     }
@@ -975,7 +962,7 @@ module opt {
     // would make it again in the same place while an earlier turn's is still held)
     place-records: func(facts: Facts, function: IrFunc) {
         let gr = facts.groups[function.name];
-        let stack: map<string, bool> = map.new();
+        let stack: set<s64> = set.new();
         for index in 0..gr.records.len() {
             let local-index = gr.records[index];
             let root = find(gr, local-index);
@@ -983,26 +970,27 @@ module opt {
             let ok = !gr.escapes[root] && !gr.returned[root] && gr.holding-params[root].len() == 0;
             // its group and every group holding it (a list it is pushed to): each local of them first
             // defined in the record's loop
-            let held-by = holder-roots(gr, root);
             if ok {
+                let held-by = holder-roots(gr, root);
                 for other-index in 0..function.locals.len() {
-                    if ok && held-by.contains(find(gr, other-index)) && gr.def-loop[other-index] >= 0 && !within(
+                    if held-by.contains(find(gr, other-index)) && gr.def-loop[other-index] >= 0 && !within(
                         gr,
                         gr.def-loop[other-index],
                         gr.record-loops[index],
                     ) {
                         ok = false;
+                        break;
                     }
                 }
             }
-            if ok { stack.set("{local-index}", true); }
+            if ok { stack.add(local-index); }
         }
         for node in flatten(function.body) {
             match node.kind {
                 assign(assigned) => {
                     match assigned.value.kind {
                         // an async func's: never on the stack (it is gone while it waits)
-                        alloc(allocated) => { allocated.stack = stack.has("{assigned.dest}") && !function.async; }
+                        alloc(allocated) => { allocated.stack = stack.has(assigned.dest) && !function.async; }
                         _ => {}
                     }
                 }

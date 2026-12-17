@@ -1,0 +1,490 @@
+// Part of the interpreter's module (interp.yel): what is done here natively, by the func's key:
+// the prelude's, std's over raw memory (a list's items, a map's slots, a buffer's bytes), the
+// system's (WASI's, a process's).
+
+from "std:cli" include environment, exit;
+from "std:clocks" include monotonic-clock, system-clock;
+from "std:random" include insecure, insecure-seed, random;
+from "std:process" include process;
+
+module interp {
+    // ---------------------------------------------------------------- natives
+
+    // the funcs and externs done here, by key (the prelude's, std's over raw memory, the system's),
+    // then those whoever runs the program gives, each in place of the program's own: each given the
+    // run and the call's arguments (none: not done here after all, the func itself called)
+    @(private) native-table: func(
+        hosted: map<string, func(Interp, list<Value>) -> Value>,
+    ) -> map<string, func(Interp, list<Value>) -> option<Value>> {
+        let table: map<string, func(Interp, list<Value>) -> option<Value>> = map.new();
+        // the prelude's
+        table.set("print", { _, args ->
+            print(held-text(arg-at(args, 0)));
+            some(Value.unit)
+        });
+        table.set("eprint", { _, args ->
+            eprint(held-text(arg-at(args, 0)));
+            some(Value.unit)
+        });
+        table.set("panic", { _, args -> panic(held-text(arg-at(args, 0))) });
+        table.set("unreachable", { _, _ -> stop("yelc run: reached what never runs") });
+        table.set("byte-at", { _, args ->
+            some(s64-value(held-text(arg-at(args, 0)).byte-at(held-integer(arg-at(args, 1)))))
+        });
+        table.set("from-byte", { _, args -> some(Value.text(from-byte(held-integer(arg-at(args, 0))))) });
+        table.set("parse-f64", { _, args -> some(made-float(parse-f64(held-text(arg-at(args, 0))), number-kind.f64)) });
+        table.set("fixed-text", { _, args ->
+            some(Value.text(fixed-text(float-value(arg-at(args, 0)), held-integer(arg-at(args, 1)) as s32)))
+        });
+        table.set("host-triple", { _, _ -> some(Value.text(host-triple())) });
+        table.set("executable-path", { _, _ -> some(Value.text(executable-path())) });
+        table.set("stderr-color", { _, _ -> some(Value.bool(stderr-color())) });
+        table.set("f64-bits", { _, args -> some(u64-value(f64-bits(float-value(arg-at(args, 0))))) });
+        table.set("f32-bits", { _, args -> some(u64-value(f32-bits(float-value(arg-at(args, 0)) as f32))) });
+        table.set("bits-f64", { _, args ->
+            some(made-float(bits-f64(held-integer(arg-at(args, 0)) as u64), number-kind.f64))
+        });
+        table.set("black-box", { _, args -> some(arg-at(args, 0)) });
+        // std's streams and async, the runtime's own
+        table.set("yel:std/streams.stream-pair", { _, args ->
+            let pair: tuple<stream<Value>, writer<Value>> = streams.stream-pair(held-integer(arg-at(args, 0)));
+            let (reading, writing) = pair;
+            some(Value.tuple([Value.stream({ s: reading, }), Value.writer({ w: writing, }),]))
+        });
+        table.set("yel:std/streams.close", { _, args ->
+            match arg-at(args, 0) {
+                writer(boxed) => streams.close(boxed.w),
+                _ => {}
+            }
+            some(Value.unit)
+        });
+        table.set("yel:std/async.now-ms", { _, _ -> some(s64-value(async.now-ms())) });
+        // wasi:cli's: the program's arguments; exit (ok(()) 0, err(()) 1, stdout written first, as
+        // std's own does it); a stream to stdout or stderr (its bytes written as they are read, its
+        // future done once the writer closes it)
+        table.set("wasi:cli/environment.get-arguments", { run, _ ->
+            some(list-value(run.arguments.map({ one -> Value.text(one) })))
+        });
+        table.set("wasi:cli/environment.get-initial-cwd", { _, _ ->
+            some(option(environment.get-initial-cwd().map({ dir -> Value.text(dir) })))
+        });
+        table.set("wasi:cli/exit.exit", { _, args ->
+            exit.exit(if case-name(arg-at(args, 0)) == "ok" { ok(()) } else { err(()) })
+        });
+        table.set("wasi:cli/exit.exit-with-code", { _, args ->
+            exit.exit-with-code(held-integer(arg-at(args, 0)) as u8)
+        });
+        for key in ["wasi:cli/stdout.write-via-stream", "wasi:cli/stderr.write-via-stream",] {
+            table.set(key, { _, args ->
+                match arg-at(args, 0) {
+                    stream(boxed) => some(Value.future({ f: start drained(boxed.s, key.starts-with("wasi:cli/stderr")), })),
+                    _ => stop("yelc run: {key} given what is no stream"),
+                }
+            });
+        }
+        // the system's own random numbers and clocks
+        table.set("wasi:random/random.get-random-bytes", { _, args ->
+            some(byte-list(random.get-random-bytes(held-integer(arg-at(args, 0)) as u64)))
+        });
+        table.set("wasi:random/random.get-random-u64", { _, _ -> some(u64-value(random.get-random-u64())) });
+        table.set("wasi:random/insecure.get-insecure-random-bytes", { _, args ->
+            some(byte-list(insecure.get-insecure-random-bytes(held-integer(arg-at(args, 0)) as u64)))
+        });
+        table.set("wasi:random/insecure.get-insecure-random-u64", { _, _ ->
+            some(u64-value(insecure.get-insecure-random-u64()))
+        });
+        table.set("wasi:random/insecure-seed.get-insecure-seed", { _, _ ->
+            let (first, second) = insecure-seed.get-insecure-seed();
+            some(Value.tuple([u64-value(first), u64-value(second),]))
+        });
+        table.set("wasi:clocks/system-clock.now", { run, _ ->
+            let now = system-clock.now();
+            let record = run.records.keys().filter({ one ->
+                one.ends-with("system-clock.instant") || one.ends-with("system-clock#instant")
+            });
+            some(Value.object({
+                type: record.get(0).unwrap-or("instant"),
+                fields: ["seconds", "nanoseconds",],
+                values: [int-value(now.seconds as u64, number-kind.s64), int-value(now.nanoseconds as u64, number-kind.u32),],
+                copied: true, anon: false, observers: Value.unit, ignored: [],
+            }))
+        });
+        table.set("wasi:clocks/system-clock.get-resolution", { _, _ -> some(u64-value(system-clock.get-resolution())) });
+        table.set("wasi:clocks/monotonic-clock.now", { _, _ -> some(u64-value(monotonic-clock.now())) });
+        table.set("wasi:clocks/monotonic-clock.get-resolution", { _, _ ->
+            some(u64-value(monotonic-clock.get-resolution()))
+        });
+        // std:process, done by this process itself (a fork's child runs on in the interpreter, its
+        // memory a copy of its parent's)
+        table.set("std:process/process.end", { _, args -> process.end(held-integer(args[0])) });
+        table.set("std:process/process.target", { _, _ -> some(Value.text(process.target())) });
+        table.set("std:process/process.variable", { _, args ->
+            some(option(process.variable(held-text(args[0])).map({ value -> Value.text(value) })))
+        });
+        table.set("std:process/process.fork", { _, _ ->
+            some(match process.fork() {
+                ok(child) => made-result(true, option(child.map({ id -> s64-value(id) }))),
+                err(why) => made-result(false, Value.text(why)),
+            })
+        });
+        table.set("std:process/process.wait", { _, args -> some(ended-value(process.wait(held-integer(args[0])))) });
+        table.set("std:process/process.run", { _, args ->
+            let dir = if args.len() > 2 { held-text(args[2]) } else { "" };
+            some(ended-value(process.run(held-text(args[0]), texts-of(args[1]), dir)))
+        });
+        table.set("std:process/process.run-with", { _, args ->
+            some(ended-value(process.run-with(
+                held-text(args[0]),
+                texts-of(args[1]),
+                held-text(args[2]),
+                environment-of(args[3]),
+                held-text(args[4]),
+            )))
+        });
+        // std's list, map, text and buffer, over raw memory
+        table.set("yel:std/list.len", { _, args -> on-list(args, { xs -> s64-value(xs.items.len()) }) });
+        table.set("yel:std/list.at", { _, args -> on-list(args, { xs -> xs.items[in-range(xs, held-integer(args[1]))] }) });
+        table.set("yel:std/list.get", { _, args ->
+            on-list(args, { xs ->
+                let at = held-integer(args[1]);
+                if at < 0 || at >= xs.items.len() { option(none) } else { option(some(xs.items[at])) }
+            })
+        });
+        table.set("yel:std/list.set", { _, args ->
+            on-list(args, { xs ->
+                xs.items[in-range(xs, held-integer(args[1]))] = copied(args[2]);
+                xs.version += 1;
+                Value.unit
+            })
+        });
+        table.set("yel:std/list.push", { _, args ->
+            on-list(args, { xs ->
+                xs.items.push(copied(args[1]));
+                xs.version += 1;
+                Value.unit
+            })
+        });
+        table.set("yel:std/list.pop", { _, args ->
+            on-list(args, { xs ->
+                if xs.items.len() == 0 { panic("pop of an empty list"); }
+                xs.version += 1;
+                xs.items.pop()
+            })
+        });
+        table.set("yel:std/list.grow", { _, args -> on-list(args, { _ -> Value.unit }) });
+        table.set("yel:std/map.new", { _, _ -> some(Value.map({ keys: [], values: [], places: map.new(), version: 0, })) });
+        table.set("yel:std/map.len", { _, args -> on-map(args, { entries -> s64-value(entries.keys.len()) }) });
+        table.set("yel:std/map.keys", { _, args ->
+            on-map(args, { entries -> list-value(entries.keys.slice(0, entries.keys.len())) })
+        });
+        table.set("yel:std/map.values", { _, args ->
+            on-map(args, { entries -> list-value(entries.values.slice(0, entries.values.len())) })
+        });
+        table.set("yel:std/map.has", { _, args ->
+            on-map(args, { entries -> Value.bool(key-place(entries, args[1]) != none) })
+        });
+        table.set("yel:std/map.get", { _, args ->
+            on-map(args, { entries -> option(key-place(entries, args[1]).map({ at -> entries.values[at] })) })
+        });
+        table.set("yel:std/map.get-or", { _, args ->
+            on-map(args, { entries ->
+                match key-place(entries, args[1]) {
+                    some(at) => entries.values[at],
+                    none => args[2],
+                }
+            })
+        });
+        table.set("yel:std/map.at", { _, args ->
+            on-map(args, { entries ->
+                match key-place(entries, args[1]) {
+                    some(at) => entries.values[at],
+                    none => panic("no key in the map: {shown(args[1], false)}"),
+                }
+            })
+        });
+        table.set("yel:std/map.set", { _, args ->
+            on-map(args, { entries ->
+                entries.version += 1;
+                match key-place(entries, args[1]) {
+                    some(at) => { entries.values[at] = copied(args[2]); }
+                    none => {
+                        match fingerprint(args[1]) {
+                            some(print) => entries.places.set(print, entries.keys.len()),
+                            none => {}
+                        }
+                        entries.keys.push(copied(args[1]));
+                        entries.values.push(copied(args[2]));
+                    }
+                }
+                Value.unit
+            })
+        });
+        table.set("yel:std/map.remove", { _, args ->
+            on-map(args, { entries ->
+                match key-place(entries, args[1]) {
+                    some(at) => {
+                        entries.version += 1;
+                        removed(entries, at);
+                        Value.bool(true)
+                    }
+                    none => Value.bool(false),
+                }
+            })
+        });
+        table.set("yel:std/text.concat", { _, args -> some(Value.text(held-text(args[0]) + held-text(args[1]))) });
+        table.set("yel:std/text.equal", { _, args -> some(Value.bool(held-text(args[0]) == held-text(args[1]))) });
+        table.set("yel:std/text.compare", { _, args ->
+            let order = held-text(args[0]).compare(held-text(args[1]));
+            some(s64-value(if order < 0 { -1 } else if order > 0 { 1 } else { 0 }))
+        });
+        table.set("yel:std/text.substring", { _, args ->
+            some(Value.text(held-text(args[0]).substring(held-integer(args[1]), held-integer(args[2]))))
+        });
+        table.set("yel:std/text.bytes", { _, args -> some(byte-list(held-text(args[0]).bytes())) });
+        table.set("yel:std/text.hash", { _, args -> some(u64-value(held-text(args[0]).hash())) });
+        table.set("yel:std/text.len", { _, args -> some(s64-value(held-text(args[0]).len())) });
+        table.set("yel:std/buffer.buffer", { _, args ->
+            some(Value.bytes({ data: buffer(if args.len() > 0 { held-integer(args[0]) } else { 16 }), version: 0, }))
+        });
+        table.set("yel:std/buffer.push", { _, args ->
+            on-bytes(args, { held-bytes ->
+                held-bytes.version += 1;
+                held-bytes.data.push(held-text(args[1]));
+            })
+        });
+        table.set("yel:std/buffer.push-byte", { _, args ->
+            on-bytes(args, { held-bytes ->
+                held-bytes.version += 1;
+                held-bytes.data.push-byte(held-integer(args[1]));
+            })
+        });
+        table.set("yel:std/buffer.push-char", { _, args ->
+            on-bytes(args, { held-bytes ->
+                held-bytes.version += 1;
+                match args[1] {
+                    char(letter) => held-bytes.data.push-char(letter),
+                    _ => {}
+                }
+            })
+        });
+        table.set("yel:std/buffer.push-bytes", { _, args ->
+            on-bytes(args, { held-bytes ->
+                held-bytes.version += 1;
+                match args[1] {
+                    list(xs) => { for one in xs.items { held-bytes.data.push-byte(held-integer(one)); } }
+                    _ => {}
+                }
+            })
+        });
+        table.set("yel:std/buffer.reserve", { _, args -> on-buffer(args, { _ -> Value.unit }) });
+        table.set("yel:std/buffer.to-string", { _, args ->
+            on-buffer(args, { held-bytes -> Value.text(held-bytes.data.to-string()) })
+        });
+        table.set("yel:std/buffer.to-bytes", { _, args ->
+            on-buffer(args, { held-bytes -> byte-list(held-bytes.data.to-string().bytes()) })
+        });
+        table.set("yel:std/buffer.len", { _, args -> on-buffer(args, { held-bytes -> s64-value(held-bytes.data.len()) }) });
+        table.set("yel:std/format.f64-text", { _, args -> some(Value.text("{float-value(arg-at(args, 0))}")) });
+        table.set("yel:std/format.f32-text", { _, args -> some(Value.text("{float-value(arg-at(args, 0)) as f32}")) });
+        for key in hosted.keys() {
+            let given = hosted.at(key);
+            table.set(key, { run, args -> some(given(run, args)) });
+        }
+        table
+    }
+
+    // the argument at (unit where there is none)
+    @(private) arg-at: func(args: list<Value>, at: s64) -> Value {
+        if at < args.len() { args[at] } else { Value.unit }
+    }
+
+    @(private) int-value: func(bits: u64, kind: number-kind) -> Value { Value.int({ bits: bits, kind: kind, }) }
+
+    @(private) s64-value: func(number: s64) -> Value { int-value(number as u64, number-kind.s64) }
+
+    @(private) u64-value: func(bits: u64) -> Value { int-value(bits, number-kind.u64) }
+
+    // a list made (no fixed-length one's)
+    @(private) list-value: func(items: list<Value>) -> Value {
+        Value.list({ items: items, fixed: false, version: 0, })
+    }
+
+    // a list's index, where it is in it (else the program stops, as the runtime's own does)
+    @(private) in-range: func(xs: Items, at: s64) -> s64 {
+        if at < 0 || at >= xs.items.len() { panic("index {at} out of range (length {xs.items.len()})"); }
+        at
+    }
+
+    // a native of a list's, a map's, a buffer's: its value, of the first argument (none where that
+    // is none: a call of the func itself)
+    @(private) on-list: func(args: list<Value>, apply: func(Items) -> Value) -> option<Value> {
+        match args[0] {
+            list(xs) => some(apply(xs)),
+            _ => none,
+        }
+    }
+
+    @(private) on-map: func(args: list<Value>, apply: func(Entries) -> Value) -> option<Value> {
+        match args[0] {
+            map(entries) => some(apply(entries)),
+            _ => none,
+        }
+    }
+
+    @(private) on-buffer: func(args: list<Value>, apply: func(Bytes) -> Value) -> option<Value> {
+        match args[0] {
+            bytes(held-bytes) => some(apply(held-bytes)),
+            _ => none,
+        }
+    }
+
+    // (one that gives unit)
+    @(private) on-bytes: func(args: list<Value>, apply: func(Bytes)) -> option<Value> {
+        on-buffer(args, { held-bytes ->
+            apply(held-bytes);
+            Value.unit
+        })
+    }
+
+    // the async funcs done here, by key (each a-call's): the runtime's waits (a turn, a timer, a
+    // stream's room or items), a process waited for
+    @(private) is-async-native: func(key: string) -> bool {
+        match key {
+            "yel:std/async.yield-turn" | "yel:std/async.sleep" | "yel:std/streams.read" | "yel:std/streams.write"
+                | "yel:std/streams.write-all" | "yel:std/streams.read-some" | "wasi:clocks/monotonic-clock.wait-until"
+                | "wasi:clocks/monotonic-clock.wait-for" | "std:process/process.run-async" => true,
+            _ => false,
+        }
+    }
+
+    // a list<string>'s texts (a value that is no list: none)
+    @(private) texts-of: func(value: Value) -> list<string> {
+        match value {
+            list(xs) => xs.items.map({ one -> held-text(one) }),
+            _ => [],
+        }
+    }
+
+    // a list<tuple<string, string>>'s pairs, an environment's variables
+    @(private) environment-of: func(value: Value) -> list<tuple<string, string>> {
+        let out: list<tuple<string, string>> = [];
+        match value {
+            list(xs) => {
+                for one in xs.items {
+                    match one {
+                        tuple(pair) => out.push((held-text(pair[0]), held-text(pair[1]))),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    // bytes as a list of u8s
+    @(private) byte-list: func(bytes: list<u8>) -> Value {
+        list-value(bytes.map({ one -> int-value(one as u64, number-kind.u8) }))
+    }
+
+    // a stream's bytes written to stdout (or stderr) as each is read: ok(()) once it is closed
+    @(private) drained: async func(items: stream<Value>, error: bool) -> Value {
+        loop {
+            let one = match wait streams.read(items) {
+                some(value) => value,
+                none => { break; }
+            };
+            let out = buffer(1);
+            out.push-byte(held-integer(one));
+            if error { eprint(out.to-string()); } else { print(out.to-string()); }
+        }
+        Value.case({ kind: "result", type: "", name: "ok", index: 0, payload: none, })
+    }
+
+    // ok(x) or err(x) as a value
+    @(private) made-result: func(good: bool, payload: Value) -> Value {
+        Value.case({ kind: "result", type: "", name: if good { "ok" } else { "err" }, index: if good { 0 } else { 1 }, payload: some(payload), })
+    }
+
+    // what a process ended with (process.ended: code(n) or signal(n)), or why it could not run
+    @(private) ended-value: func(outcome: result<process.ended, string>) -> Value {
+        match outcome {
+            ok(ended) => made-result(true, match ended {
+                code(code) => ended-case("code", 0, code),
+                signal(signal) => ended-case("signal", 1, signal),
+            }),
+            err(why) => made-result(false, Value.text(why)),
+        }
+    }
+
+    @(private) ended-case: func(name: string, index: s64, number: s64) -> Value {
+        Value.case({
+            kind: "variant",
+            type: "std:process/process.ended",
+            name: name,
+            index: index,
+            payload: some(s64-value(number)),
+        })
+    }
+
+    // a map key's fingerprint: equal keys (as == says) give one text; none for a key that is (or
+    // holds) one compared by which it is (a shared record, a list, a map, a func, a task's): it is
+    // looked for among the keys
+    @(private) fingerprint: func(value: Value) -> option<string> {
+        match value {
+            text(contents) => some("s" + contents),
+            int(integer) => some("i{integer.bits}"),
+            flags(flags) => some("f{flags.bits}"),
+            char(letter) => some("c{letter as s64}"),
+            bool(flag) => some(if flag { "t" } else { "f" }),
+            float(number) => some("d{f64-bits(number.value)}"),
+            _ => if by-parts(value) { some("v" + shown(value, false)) } else { none },
+        }
+    }
+
+    // whether == compares a value only by its parts, all the way down (what its text then tells)
+    @(private) by-parts: func(value: Value) -> bool {
+        match value {
+            unit | bool(_) | int(_) | flags(_) | float(_) | char(_) | text(_) | bytes(_) => true,
+            tuple(items) => items.all({ one -> by-parts(one) }),
+            object(object) => (object.copied || object.anon) && object.values.all({ one -> by-parts(one) }),
+            list(xs) => xs.fixed && xs.items.all({ one -> by-parts(one) }),
+            case(case-value) => match case-value.payload {
+                some(payload) => by-parts(payload),
+                none => true,
+            },
+            _ => false,
+        }
+    }
+
+    // a key's place among a map's entries, by its fingerprint, else by == (none: not one of its keys)
+    @(private) key-place: func(entries: Entries, key: Value) -> option<s64> {
+        match fingerprint(key) {
+            some(print) => entries.places.get(print),
+            none => {
+                for at in 0..entries.keys.len() { if equal(entries.keys[at], key) { return some(at); } }
+                none
+            }
+        }
+    }
+
+    // an entry taken out (each key's place found anew)
+    @(private) removed: func(entries: Entries, at: s64) {
+        let keys: list<Value> = [];
+        let values: list<Value> = [];
+        let places: map<string, s64> = map.new();
+        for index in 0..entries.keys.len() {
+            if index != at {
+                match fingerprint(entries.keys[index]) {
+                    some(print) => places.set(print, keys.len()),
+                    none => {}
+                }
+                keys.push(entries.keys[index]);
+                values.push(entries.values[index]);
+            }
+        }
+        entries.keys = keys;
+        entries.values = values;
+        entries.places = places;
+    }
+}

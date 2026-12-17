@@ -117,8 +117,7 @@ module effects {
             for index in 0..function.locals.len() {
                 match function.locals[index].binding {
                     some(mark) => {
-                        if !viewing.locals.has(mark) { viewing.locals.set(mark, []); }
-                        viewing.locals[mark].push({ func: key, local: index, });
+                        viewing.locals.get-or-add(mark, { -> [] }).push({ func: key, local: index, });
                     }
                     none => {}
                 }
@@ -156,53 +155,70 @@ module effects {
                         }
                     }
                 } else {
-                    viewing.lent.set(function.key, lent.map({ ls -> ls.slice(0, ls.len()) }));
+                    viewing.lent.set(function.key, lent.map({ ls -> ls.copy() }));
                 }
-                let top = facts.new-top[key];
-                viewing.new-top.set(function.key, if viewing.new-top.has(function.key) { viewing.new-top[function.key] && top } else { top });
-                let fresh = facts.fresh-result[key];
-                viewing.fresh.set(function.key, if viewing.fresh.has(function.key) { viewing.fresh[function.key] && fresh } else { fresh });
+                let top = viewing.new-top.get-or(function.key, true) && facts.new-top[key];
+                viewing.new-top.set(function.key, top);
+                let fresh = viewing.fresh.get-or(function.key, true) && facts.fresh-result[key];
+                viewing.fresh.set(function.key, fresh);
             }
         }
         viewing
     }
 
     check-site: func(site: EffectSite, funcs: map<string, Func>, viewing: FlowView) {
+        match site.kind {
+            "move" => {
+                if funcs.has(site.in-func) {
+                    check-move(site, funcs[site.in-func], base-name(site.callee), viewing);
+                }
+            }
+            "read" => check-read(site, funcs, viewing),
+            "borrow" | "freeze" => check-unique(site, funcs, viewing),
+        }
+    }
+
+    // a readonly value given a parameter that is not: the func may not write it, keep it, nor give
+    // it back as a value that may be written
+    check-read: func(site: EffectSite, funcs: map<string, Func>, viewing: FlowView) {
         let callee = base-name(site.callee);
-        if site.kind == "move" {
-            if funcs.has(site.in-func) {
-                check-move(site, funcs[site.in-func], callee, viewing);
-            }
+        let parameter-effect = with-lent(effect(site.callee, site.index, viewing), site, funcs, viewing);
+        let generic = funcs.has(site.callee) && funcs[site.callee].type-params.len() > 0
+            || viewing.externs.has(site.callee);
+        let what = "argument {site.index + 1} of {callee} is readonly";
+        if parameter-effect.writes {
+            site-error(
+                viewing,
+                site,
+                "{what}, and {callee} writes it",
+                "readonly",
+                "",
+                "give it a value that is not readonly (a copy), or make {callee} only read it",
+            );
             return;
         }
-        if site.kind == "read" {
-            let parameter-effect = with-lent(effect(site.callee, site.index, viewing), site, funcs, viewing);
-            let generic = funcs.has(site.callee) && funcs[site.callee].type-params.len() > 0
-                || viewing.externs.has(site.callee);
-            let what = "argument {site.index + 1} of {callee} is readonly";
-            if parameter-effect.writes {
-                site-error(viewing, site, "{what}, and {callee} writes it", "readonly", "", "give it a value that is not readonly (a copy), or make {callee} only read it");
-                return;
-            }
-            if parameter-effect.keeps {
-                site-error(viewing, site, "{what}, and {callee} keeps it where it may be written", "readonly", "", "");
-                return;
-            }
-            // a generic func gives back what it is given: readonly where its result's type is
-            // (or, its result new, gives back only parts of it, which its type arguments say are
-            // readonly: filter's items)
-            let parts = site.items-readonly && viewing.new-top.get-or(site.callee, false);
-            if parameter-effect.gives && !(generic && (site.result-readonly || parts)) {
-                site-error(viewing, site, "{what}, and {callee} gives it back as a value that may be written", "readonly", "", "");
-                return;
-            }
+        if parameter-effect.keeps {
+            site-error(viewing, site, "{what}, and {callee} keeps it where it may be written", "readonly", "", "");
             return;
         }
-        if site.kind == "borrow" {
+        // a generic func gives back what it is given: readonly where its result's type is
+        // (or, its result new, gives back only parts of it, which its type arguments say are
+        // readonly: filter's items)
+        let parts = site.items-readonly && viewing.new-top.get-or(site.callee, false);
+        if parameter-effect.gives && !(generic && (site.result-readonly || parts)) {
+            site-error(viewing, site, "{what}, and {callee} gives it back as a value that may be written", "readonly", "", "");
+        }
+    }
+
+    // a value made readonly (borrow: given a readonly parameter that keeps it, or a started call's;
+    // freeze): no other name may write it
+    check-unique: func(site: EffectSite, funcs: map<string, Func>, viewing: FlowView) {
+        let callee = base-name(site.callee);
+        // lent for the call: fine where the func keeps nothing; else it must be a value no other
+        // name has (then given away). A started call's task holds it while it runs
+        if site.kind == "borrow" && !site.started {
             let parameter-effect = effect(site.callee, site.index, viewing);
-            // lent for the call: fine where the func keeps nothing; else it must be a value no
-            // other name has (then given away). A started call's task holds it while it runs
-            if !parameter-effect.keeps && !parameter-effect.gives && !site.started { return; }
+            if !parameter-effect.keeps && !parameter-effect.gives { return; }
         }
         let why = unique-why(site, funcs, viewing);
         if why == "" { return; }
@@ -304,14 +320,8 @@ module effects {
 
     // whether a binding is a parameter (a closure's too: the IR's lifted func's)
     is-param: func(viewing: FlowView, mark: Mark) -> bool {
-        if !viewing.locals.has(mark) { return false; }
-        for reference in viewing.locals[mark] {
-            let function = viewing.facts.funcs[reference.func];
-            for parameter in function.params {
-                if parameter == reference.local { return true; }
-            }
-        }
-        false
+        let references = viewing.locals.get-or(mark, []);
+        references.any({ reference -> viewing.facts.funcs[reference.func].params.contains(reference.local) })
     }
 
     // what the flow says of a binding's value: "kept" (it escapes: stored, kept by a func it is
@@ -337,10 +347,7 @@ module effects {
                 for producer in made {
                     match function.locals[producer].binding {
                         some(produced) => {
-                            let other = produced != mark && match but {
-                                some(excluded) => produced != excluded,
-                                none => true,
-                            };
+                            let other = produced != mark && but != some(produced);
                             // a readonly binding never writes it (what it holds is read only)
                             if other && opt.local-mutable(viewing.facts, function, producer) && !is-readonly(resolve(produced.ty)) {
                                 return function.locals[producer].name;
@@ -527,20 +534,13 @@ module effects {
     // type, or one not known: they may be)
     settled-immutable: func(given: Type) -> bool {
         match resolve(given) {
-            num(_) => true,
-            bool-type => true,
-            char-type => true,
-            string-type => true,
-            singleton(_) => true,
-            range-type(_) => true,
-            unit-type => true,
+            num(_) | bool-type | char-type | string-type | singleton(_) | range-type(_) | unit-type => true,
             distinct-type(distinct) => settled-immutable(distinct.base),
             // held by value: one of these values (an option<u8> read from a stream) is no other
             // value's
-            union-type(_) => !any-child(given, { item -> !settled-immutable(item) }),
-            option-type(_) => !any-child(given, { item -> !settled-immutable(item) }),
-            result-type(_) => !any-child(given, { item -> !settled-immutable(item) }),
-            tuple-type(_) => !any-child(given, { item -> !settled-immutable(item) }),
+            union-type(_) | option-type(_) | result-type(_) | tuple-type(_) => {
+                !any-child(given, { item -> !settled-immutable(item) })
+            }
             _ => false,
         }
     }
@@ -585,10 +585,7 @@ module effects {
     reads-any: func(node: Node, locals: list<s64>) -> bool {
         let read: list<s64> = [];
         reads(node, read);
-        for local-index in read {
-            if contains(locals, local-index) { return true; }
-        }
-        false
+        read.any({ local-index -> contains(locals, local-index) })
     }
 
     // what a local's facts start as: its binding, where it is looked at from (at), and whether a
@@ -627,12 +624,17 @@ module effects {
 
     // ================================================================ a local made readonly
 
+    // each statement's parts walked (walk's, in its order), then what the statement makes of the
+    // local (a binding made only once, in one place: so after its parts as well as before)
     local-facts-block: func(lf: LocalFacts, block: Block, viewing: FlowView) {
         for index in 0..block.stmts.len() {
-            let sp = block.spans[index];
-            match block.stmts[index] {
+            let statement = block.stmts[index];
+            let xs: list<Expr> = [];
+            let bs: list<Block> = [];
+            walk.stmt-parts(statement, xs, bs);
+            local-facts-parts(lf, xs, bs, walk.is-loop(statement), viewing);
+            match statement {
                 let-stmt(declared) => {
-                    local-facts(lf, declared.value, viewing);
                     if declared.value.span.line == lf.at.line
                         && declared.value.span.col == lf.at.col { lf.frozen-as = some(declared.mark); }
                     if declared.mark == lf.binding {
@@ -641,7 +643,6 @@ module effects {
                     }
                 }
                 let-pattern(destructured) => {
-                    local-facts(lf, destructured.value, viewing);
                     if walk.pattern-binds(destructured.pattern, lf.binding) {
                         if !lf.parts-fresh || !new-value(destructured.value, viewing) {
                             lf.sources-fresh = false;
@@ -649,44 +650,25 @@ module effects {
                         lf.made-depth = lf.depth;
                     }
                 }
-                return-stmt(returned) => local-facts(lf, returned, viewing),
+                // made in the loop's body: one deeper
                 for-stmt(iteration) => {
-                    local-facts(lf, iteration.start, viewing);
-                    match iteration.stop {
-                        some(stop) => local-facts(lf, stop, viewing),
-                        none => {}
-                    }
                     if iteration.mark == lf.binding {
                         lf.sources-fresh = false;
                         lf.made-depth = lf.depth + 1;
                     }
-                    lf.depth += 1;
-                    local-facts-block(lf, iteration.body, viewing);
-                    lf.depth -= 1;
-                }
-                loop-stmt(repeating) => {
-                    lf.depth += 1;
-                    local-facts-block(lf, repeating.body, viewing);
-                    lf.depth -= 1;
                 }
                 assign(assigned) => {
-                    local-facts(lf, assigned.value, viewing);
                     if lf.bindings.assigns.has(assigned) && lf.bindings.assigns[assigned] == lf.binding {
                         if !new-value(assigned.value, viewing) { lf.sources-fresh = false; }
-                        mention(lf, sp);
+                        mention(lf, block.spans[index]);
                     }
                 }
-                assign-field(assigned) => {
-                    local-facts(lf, assigned.target, viewing);
-                    local-facts(lf, assigned.value, viewing);
-                }
-                expr-stmt(evaluated) => local-facts(lf, evaluated.value, viewing),
-                break-stmt => {}
-                continue-stmt => {}
+                _ => {}
             }
         }
     }
 
+    // an expression's parts walked (walk's, in its order), with what it reads or makes of the local
     local-facts: func(lf: LocalFacts, expression: Expr, viewing: FlowView) {
         match expression.kind {
             name(_) => {
@@ -696,51 +678,35 @@ module effects {
                     else { mention(lf, expression.span); }
                 }
             }
-            closure(cl) => {
-                lf.depth += 1;
-                local-facts-block(lf, cl.body, viewing);
-                lf.depth -= 1;
-            }
-            if-else(conditional) => {
-                local-facts(lf, conditional.cond, viewing);
-                local-facts-block(lf, conditional.then, viewing);
-                match conditional.otherwise {
-                    some(otherwise) => local-facts-block(lf, otherwise, viewing),
-                    none => {}
-                }
-            }
-            block(inner) => local-facts-block(lf, inner, viewing),
             match-expr(matching) => {
-                local-facts(lf, matching.value, viewing);
                 for arm in matching.arms {
                     if walk.pattern-binds(arm.pattern, lf.binding) {
                         lf.sources-fresh = false;
                         lf.made-depth = lf.depth;
                     }
-                    match arm.guard {
-                        some(guard) => local-facts(lf, guard, viewing),
-                        none => {}
-                    }
-                    local-facts(lf, arm.body, viewing);
                 }
             }
-            _ => {
-                let names: list<Expr> = [];
-                sub-exprs(expression, names);
-                for part in names { local-facts(lf, part, viewing); }
-            }
+            _ => {}
         }
+        let xs: list<Expr> = [];
+        let bs: list<Block> = [];
+        walk.expr-parts(expression, xs, bs);
+        local-facts-parts(lf, xs, bs, walk.is-closure(expression), viewing);
+    }
+
+    // parts walked: the expressions, then the blocks (one deeper where they may run again: a
+    // loop's body, a closure's)
+    local-facts-parts: func(lf: LocalFacts, xs: list<Expr>, bs: list<Block>, again: bool, viewing: FlowView) {
+        for part in xs { local-facts(lf, part, viewing); }
+        if again { lf.depth += 1; }
+        for child in bs { local-facts-block(lf, child, viewing); }
+        if again { lf.depth -= 1; }
     }
 
     // a use of the local: after where it is made readonly, an error
     mention: func(lf: LocalFacts, sp: Span) {
         let after = sp.line > lf.at.line || sp.line == lf.at.line && sp.col > lf.at.col;
-        if after {
-            match lf.used-after {
-                none => { lf.used-after = some(sp); }
-                some(_) => {}
-            }
-        }
+        if after && lf.used-after == none { lf.used-after = some(sp); }
     }
 
     // a value no other name has: a literal, or a call of a func (or the runtime's) that makes one
@@ -758,19 +724,19 @@ module effects {
     sub-exprs: func(expression: Expr, out: list<Expr>) {
         match expression.kind {
             field(accessed) => out.push(accessed.target),
-            call(called) => { for argument in called.args { out.push(argument); } }
+            call(called) => out.extend(called.args),
             method(invoked) => {
                 out.push(invoked.target);
-                for argument in invoked.args { out.push(argument); }
+                out.extend(invoked.args);
             }
             apply(applied) => {
                 out.push(applied.callee);
-                for argument in applied.args { out.push(argument); }
+                out.extend(applied.args);
             }
             record-lit(fields) => { for entry in fields { out.push(entry.value); } }
-            list-lit(xs) => { for item in xs { out.push(item); } }
-            tuple-lit(xs) => { for item in xs { out.push(item); } }
-            interp(xs) => { for item in xs { out.push(item); } }
+            list-lit(xs) => out.extend(xs),
+            tuple-lit(xs) => out.extend(xs),
+            interp(xs) => out.extend(xs),
             binary(operation) => {
                 out.push(operation.left);
                 out.push(operation.right);
@@ -782,7 +748,7 @@ module effects {
             try-as(attempted) => out.push(attempted.value),
             start-expr(started) => out.push(started),
             yield-expr(yielded) => out.push(yielded),
-            wait-expr(waiting) => { for awaited in waiting.values { out.push(awaited); } }
+            wait-expr(waiting) => out.extend(waiting.values),
             _ => {}
         }
     }

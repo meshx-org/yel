@@ -1,0 +1,17 @@
+// ---
+// description: paths takes a path apart: the directory it is in, its last part, its extension
+// features: [fs]
+// ---
+from "std:fs" include paths;
+from "std:testing" include expect;
+
+main: func() {
+    expect.equal(paths.dir-name("a/b/c.yel"), "a/b");
+    expect.equal(paths.dir-name("c.yel"), ".");
+    expect.equal(paths.dir-name("/c"), "/");
+    expect.equal(paths.base-name("a/b/c.yel"), "c.yel");
+    expect.equal(paths.base-name("c.yel"), "c.yel");
+    expect.equal(paths.extension("a/b.c/d.yel"), "yel");
+    expect.equal(paths.extension("a/b.c/d"), "");
+    expect.equal(paths.extension(".gitignore"), "");
+}

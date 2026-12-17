@@ -217,9 +217,14 @@ module lint {
 
     // every node under n (n's children, theirs, ...): what a rule looks through itself
     descendants: func(n: node) -> seq<node> {
-        for child in n.children {
-            yield child;
-            for inner in descendants(child) { yield inner; }
+        // (those still to give on a stack, the next on top, in the order a walk down meets them:
+        // each given once, not again by each generator above it, as nested ones would)
+        let waiting = n.children.reverse();
+        loop {
+            if waiting.len() == 0 { break; }
+            let next = waiting.pop();
+            yield next;
+            for child in next.children.reverse() { waiting.push(child); }
         }
     }
 }

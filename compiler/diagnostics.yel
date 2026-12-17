@@ -90,6 +90,40 @@ resource Context {
     symbols: Symbols,
 }
 
+// a context for a compile of input, nothing read or found yet: nothing asked for (mode, backend
+// and triple "", nothing debugged or tested), no overlays, its errors kept (exits false). Its
+// caller sets what it asks for
+new-context: func(input: string) -> Context {
+    {
+        sources: [],
+        errors: [],
+        input: input,
+        mode: "",
+        backend: "",
+        debug: false,
+        testing: false,
+        test-exports: false,
+        turns: false,
+        triple: "",
+        overlays: map.new(),
+        exits: false,
+        type-names: [],
+        uses: [],
+        modules: [],
+        declarations: [],
+        members: [],
+        locals: [],
+        bodies: [],
+        trees: map.new(),
+        cache: none,
+        interface: [],
+        func-texts: map.new(),
+        embed-names: map.new(),
+        embeds: map.new(),
+        symbols: symbols(),
+    }
+}
+
 // what a check keeps for the next of the same program (a language server's, as its files are
 // edited): each file's tree as parsed from its text (the parse's errors with it), and each func's
 // body as checked, by its text as written where it is; with what every declaration's interface
@@ -152,7 +186,8 @@ record TypeName { name: string, span: Span, scope: Scope, }
 // literal (literal:kind:where: ty its type, text its value as the checker has it)
 record NameUse { span: Span, key: string, local: option<Mark>, ty: Type, text: string, }
 
-from "std:filesystem" include types, preopens;
+from "std:filesystem" include types;
+from "std:fs" include fs, paths;
 from "std:cli" include exit;
 
 // the most errors kept: at it, the compiler shows them and stops
@@ -175,7 +210,7 @@ module diagnostics {
         let parts = at.split(":");
         if parts.len() >= 3 {
             let line = number(parts[parts.len() - 2]);
-            let col = number(parts[parts.len() - 1]);
+            let col = number(parts.last());
             if line > 0 && col > 0 {
                 // a place in a file by its path: the source that is, where the program read it
                 let file = parts.slice(0, parts.len() - 2).join(":");
@@ -203,25 +238,22 @@ module diagnostics {
 
     help: func(diagnostic: Diagnostic, text: string) { diagnostic.helps.push(text); }
 
-    // the diagnostic, written to stderr; the compiler stops
-    // ---- files, through std:filesystem (WASI's: a component's host, natively std's own), each
+    // ---- files, through std:fs (std:filesystem's: a component's host, natively std's own), each
     // path in the working directory (the first preopen); where one cannot be read or written, the
     // compiler stopped saying why
 
-    // the working directory: the first preopen (natively ".", as `wasmtime --dir .` gives it)
+    // the working directory: std:fs's, the first preopen (natively ".", as `wasmtime --dir .` gives
+    // it); the compiler stopped where none is given
     working-dir: func() -> types.descriptor {
-        let dirs = preopens.get-directories();
-        if dirs.len() == 0 {
-            fail("no working directory: run it with the working directory given (wasmtime --dir .)");
+        match fs.working-dir() {
+            some(dir) => dir,
+            none => fail("no working directory: run it with the working directory given (wasmtime --dir .)"),
         }
-        for index in 1..dirs.len() { dirs[index].0.drop(); }
-        dirs[0].0
     }
 
-    // no flags of these kinds
-    no-open-flags: func() -> types.open-flags {
-        types.open-flags.create & types.open-flags.directory
-    }
+    // the compiler stopped where no working directory is given: what a call of std:fs that failed,
+    // or answered false, asks first (std:fs tells it only as that error, or false)
+    need-working-dir: func() { working-dir().drop(); }
 
     // a file read into the program's sources: its index there (a span's source)
     read-source: async func(context: Context, path: string) -> s64 {
@@ -273,62 +305,24 @@ module diagnostics {
 
     // a file's bytes, as a string
     read-file: async func(path: string) -> result<string, types.error-code> {
-        let root = working-dir();
-        let opened = wait root.open-at(
-            types.path-flags.symlink-follow,
-            path,
-            no-open-flags(),
-            types.descriptor-flags.read,
-        );
-        root.drop();
-        match opened {
-            ok(file) => {
-                let (bytes, reading) = file.read-via-stream(0);
-                let out = buffer.buffer(65536);
-                loop {
-                    let chunk = wait streams.read-some(bytes, 65536);
-                    if chunk.len() == 0 { break; }
-                    out.push-bytes(chunk);
-                }
-                let ended = wait reading;
-                file.drop();
-                match ended {
-                    ok(_) => ok(out.to-string()),
-                    err(error) => err(error),
-                }
-            }
-            err(error) => err(error),
-        }
+        let read = wait fs.read-text(path);
+        if read.is-err() { need-working-dir(); }
+        read
     }
 
     // a file written (made, or emptied first)
     write-output: async func(path: string, content: string) {
-        let root = working-dir();
-        let opened = wait root.open-at(
-            types.path-flags.symlink-follow,
-            path,
-            types.open-flags.create | types.open-flags.truncate,
-            types.descriptor-flags.write,
-        );
-        root.drop();
-        match opened {
-            ok(file) => {
-                let (bytes, out): tuple<stream<u8>, writer<u8>> = streams.stream-pair(65536);
-                let writing = file.write-via-stream(bytes, 0);
-                wait streams.write-all(out, content.bytes());
-                streams.close(out);
-                let ended = wait writing;
-                file.drop();
-                match ended {
-                    ok(_) => {}
-                    err(error) => fail("cannot write {path}: {error}"),
-                }
+        match wait fs.write-text(path, content) {
+            ok(_) => {}
+            err(error) => {
+                need-working-dir();
+                fail("cannot write {path}: {error}")
             }
-            err(error) => fail("cannot write {path}: {error}"),
         }
     }
 
-    // a file, or a directory and everything in it, removed (nothing there: nothing done)
+    // a file, or a directory and everything in it, removed (nothing there: nothing done; what
+    // cannot be removed is left, and the rest removed: not std:fs's remove-all, which stops there)
     remove-all: async func(path: string) {
         if wait is-dir(path) {
             for name in wait entries(path) { wait remove-all(path + "/" + name); }
@@ -344,34 +338,10 @@ module diagnostics {
 
     // a directory's entries, sorted (so what is made of them does not depend on the system)
     entries: async func(dir: string) -> list<string> {
-        let root = working-dir();
-        let opened = wait root.open-at(
-            types.path-flags.symlink-follow,
-            dir,
-            types.open-flags.directory,
-            types.descriptor-flags.read,
-        );
-        root.drop();
-        match opened {
-            ok(found) => {
-                let (listed, reading) = found.read-directory();
-                let names: list<string> = [];
-                loop {
-                    match wait streams.read(listed) {
-                        some(entry) => names.push(entry.name),
-                        none => { break; }
-                    }
-                }
-                let ended = wait reading;
-                found.drop();
-                match ended {
-                    ok(_) => {}
-                    err(error) => fail("cannot read the directory {dir}: {error}"),
-                }
-                names.sort({ one, other -> text.compare(one, other) < 0 });
-                names
-            }
+        match wait fs.entries(dir) {
+            ok(names) => names,
             err(error) => {
+                need-working-dir();
                 fail("cannot read the directory {dir}: {error}")
             }
         }
@@ -379,24 +349,16 @@ module diagnostics {
 
     // whether something is at path
     exists: async func(path: string) -> bool {
-        let root = working-dir();
-        let found = wait root.stat-at(types.path-flags.symlink-follow, path);
-        root.drop();
-        match found {
-            ok(_) => true,
-            err(_) => false,
-        }
+        let found = wait fs.exists(path);
+        if !found { need-working-dir(); }
+        found
     }
 
     // whether a path names a directory
     is-dir: async func(path: string) -> bool {
-        let root = working-dir();
-        let found = wait root.stat-at(types.path-flags.symlink-follow, path);
-        root.drop();
-        match found {
-            ok(stat) => stat.type == types.descriptor-type.directory,
-            err(_) => false,
-        }
+        let found = wait fs.is-dir(path);
+        if !found { need-working-dir(); }
+        found
     }
 
     // a directory's entries as the program's sources see them: the disk's (none where it is no
@@ -406,8 +368,8 @@ module diagnostics {
         let names: list<string> = if wait is-dir(at) { wait entries(at) } else { [] };
         let added = false;
         for path in context.overlays.keys() {
-            if packages.dir-name(path) == at {
-                let name = path.substring(at.len() + 1, path.len());
+            if paths.dir-name(path) == at {
+                let name = path.tail(at.len() + 1);
                 if !names.contains(name) {
                     names.push(name);
                     added = true;
@@ -428,7 +390,8 @@ module diagnostics {
         wait is-dir(at)
     }
 
-    // a directory made, with its parents (nothing where they are there)
+    // a directory made, with its parents (nothing where they are there; not std:fs's make-dirs,
+    // whose error does not tell which of them it was making)
     make-dirs: async func(dir: string) {
         let root = working-dir();
         let parts = dir.split("/");
@@ -459,9 +422,7 @@ module diagnostics {
     // an error found: kept (once: the same message at the same place is one error), and the phase
     // goes on; at ERROR-LIMIT, those found are shown and the compiler stops
     report: func(context: Context, diagnostic: Diagnostic) {
-        for known in context.errors {
-            if same(known, diagnostic) { return; }
-        }
+        if context.errors.any({ known -> same(known, diagnostic) }) { return; }
         // (kept for a caller: the first ERROR-LIMIT, the phase going on)
         if !context.exits && context.errors.len() >= ERROR-LIMIT { return; }
         context.errors.push(diagnostic);
@@ -510,7 +471,7 @@ module diagnostics {
     // many where there is more than one; the compiler stops
     stop: func(context: Context, summary: string) -> never {
         let sources = context.sources;
-        let shown = context.errors.slice(0, context.errors.len());
+        let shown = context.errors.copy();
         shown.sort({ one, other -> before(sources, one, other) });
         let color = stderr-color();
         for index in 0..shown.len() {
@@ -518,10 +479,8 @@ module diagnostics {
             eprint(render(sources, shown[index], color));
         }
         if shown.len() > 1 {
-            let red = if color { from-byte(27) + "[1;31m" } else { "" };
-            let bold = if color { from-byte(27) + "[1m" } else { "" };
-            let reset = if color { from-byte(27) + "[0m" } else { "" };
-            eprint("\n{red}error{reset}{bold}: {summary}{reset}\n");
+            let tones = palette(color);
+            eprint("\n{tones.red}error{tones.reset}{tones.bold}: {summary}{tones.reset}\n");
         }
         exit.exit(err(()))
     }
@@ -564,10 +523,7 @@ module diagnostics {
 
     // the index of the source read from path (-1 for none)
     source-at: func(sources: list<Source>, path: string) -> s64 {
-        for index in 0..sources.len() {
-            if sources[index].path == path { return index; }
-        }
-        -1
+        sources.find-index({ source -> source.path == path })
     }
 
     // a name like n among candidates (a likely typo of one: a few edits away), or ""
@@ -589,16 +545,27 @@ module diagnostics {
 
     // ================================================================ rendering
 
+    // the terminal's escapes a diagnostic is shown in (each "" where it is shown plain): red for
+    // the error, blue for the gutter, bold, and back to plain
+    record Palette { red: string, blue: string, bold: string, reset: string, }
+
+    palette: func(color: bool) -> Palette {
+        if !color { return { red: "", blue: "", bold: "", reset: "", }; }
+        let escape = from-byte(27);
+        { red: escape + "[1;31m", blue: escape + "[1;34m", bold: escape + "[1m", reset: escape + "[0m", }
+    }
+
     render: func(sources: list<Source>, diagnostic: Diagnostic, color: bool) -> string {
-        let red = if color { from-byte(27) + "[1;31m" } else { "" };
-        let blue = if color { from-byte(27) + "[1;34m" } else { "" };
-        let bold = if color { from-byte(27) + "[1m" } else { "" };
-        let reset = if color { from-byte(27) + "[0m" } else { "" };
+        let tones = palette(color);
+        let red = tones.red;
+        let blue = tones.blue;
+        let bold = tones.bold;
+        let reset = tones.reset;
         let out: list<string> = [];
         out.push("{red}error{reset}{bold}: {diagnostic.message}{reset}\n");
         if diagnostic.labels.len() == 0 {
             out.push("  {blue}-->{reset} {diagnostic.path}\n");
-            tail(diagnostic, out, "  ", blue, bold, reset);
+            tail(diagnostic, out, "  ", tones);
             return out.join("");
         }
         let first = diagnostic.labels[0];
@@ -608,10 +575,10 @@ module diagnostics {
         // the lines labels start on, in order
         let shown: list<s64> = [];
         for label in diagnostic.labels {
-            if !contains-line(shown, label.span.line) { shown.push(label.span.line); }
+            if !shown.contains(label.span.line) { shown.push(label.span.line); }
         }
-        sort-lines(shown);
-        let width = "{shown[shown.len() - 1]}".len();
+        shown.sort({ one, other -> one < other });
+        let width = "{shown.last()}".len();
         let pad = " ".repeat(width);
         // the file: the primary span's source, else (error-at's) the one at the diagnostic's path
         let source = if first.span.source >= 0 {
@@ -628,19 +595,19 @@ module diagnostics {
             if previous >= 0 && line > previous + 1 {
                 // one line between: shown; more: …
                 if line == previous + 2 {
-                    out.push(source-row(src, previous + 1, width, blue, reset));
+                    out.push(source-row(src, previous + 1, width, tones));
                 } else {
                     out.push("{blue}...{reset}\n");
                 }
             }
-            out.push(source-row(src, line, width, blue, reset));
+            out.push(source-row(src, line, width, tones));
             let text = if line >= 1 && line <= src.len() { src[line - 1] } else { "" };
             // each label on the line, left to right, its underline under it
             let here: list<Label> = [];
             for label in diagnostic.labels {
                 if label.span.line == line { here.push(label); }
             }
-            sort-labels(here);
+            here.sort({ one, other -> one.span.col < other.span.col });
             for label in here {
                 let start = shown-width(text, label.span.col - 1);
                 let end = if label.span.end-line == line && label.span.end-col > label.span.col {
@@ -658,34 +625,23 @@ module diagnostics {
             }
             previous = line;
         }
-        tail(diagnostic, out, pad, blue, bold, reset);
+        tail(diagnostic, out, pad, tones);
         out.join("")
     }
 
     // the notes and the help
-    tail: func(
-        diagnostic: Diagnostic,
-        out: list<string>,
-        pad: string,
-        blue: string,
-        bold: string,
-        reset: string,
-    ) {
+    tail: func(diagnostic: Diagnostic, out: list<string>, pad: string, tones: Palette) {
         if diagnostic.notes.len() + diagnostic.helps.len() == 0 { return; }
-        out.push("{pad} {blue}|{reset}\n");
-        for note in diagnostic.notes { out.push("{pad} {blue}={reset} {bold}note{reset}: {note}\n"); }
-        for help in diagnostic.helps { out.push("{pad} {blue}={reset} {bold}help{reset}: {help}\n"); }
+        let gutter = "{pad} {tones.blue}={tones.reset} {tones.bold}";
+        out.push("{pad} {tones.blue}|{tones.reset}\n");
+        for note in diagnostic.notes { out.push("{gutter}note{tones.reset}: {note}\n"); }
+        for help in diagnostic.helps { out.push("{gutter}help{tones.reset}: {help}\n"); }
     }
 
-    source-row: func(
-        src: list<string>,
-        line: s64,
-        width: s64,
-        blue: string,
-        reset: string,
-    ) -> string {
+    // a line of the source as shown (its tabs 4 spaces), after its number
+    source-row: func(src: list<string>, line: s64, width: s64, tones: Palette) -> string {
         let text = if line >= 1 && line <= src.len() { src[line - 1] } else { "" };
-        "{blue}{"{line}".pad-start(width, " ")} |{reset} {expand-tabs(text)}\n"
+        "{tones.blue}{"{line}".pad-start(width, " ")} |{tones.reset} {text.replace("\t", "    ")}\n"
     }
 
     // how wide a line's first n bytes show (a tab as 4 columns, a UTF-8 sequence as one)
@@ -700,44 +656,6 @@ module diagnostics {
         // past the end of the line (a span at its end): one column each
         if count > text.len() { columns += count - text.len(); }
         columns
-    }
-
-    expand-tabs: func(text: string) -> string {
-        if find-byte(text, 9) == none { return text; }
-        text.split(from-byte(9)).join("    ")
-    }
-
-    contains-line: func(xs: list<s64>, wanted: s64) -> bool {
-        for line in xs {
-            if line == wanted { return true; }
-        }
-        false
-    }
-
-    sort-lines: func(xs: list<s64>) {
-        for index in 1..xs.len() {
-            let position = index;
-            loop {
-                if position == 0 || xs[position - 1] <= xs[position] { break; }
-                let held = xs[position];
-                xs[position] = xs[position - 1];
-                xs[position - 1] = held;
-                position -= 1;
-            }
-        }
-    }
-
-    sort-labels: func(xs: list<Label>) {
-        for index in 1..xs.len() {
-            let position = index;
-            loop {
-                if position == 0 || xs[position - 1].span.col <= xs[position].span.col { break; }
-                let held = xs[position];
-                xs[position] = xs[position - 1];
-                xs[position - 1] = held;
-                position -= 1;
-            }
-        }
     }
 
     // a decimal's value (0 for one that is not)

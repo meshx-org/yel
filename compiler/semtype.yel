@@ -16,8 +16,11 @@
 // a set of values of one kind, by key: vals, or (co) every value but vals
 record ValueSet { co: bool, vals: list<string>, }
 
-// what a set's keys are of
-type key-kind = "int" | "float" | "char" | "string";
+// what a set's keys are of (a char's are an int set's)
+type key-kind = "int" | "float" | "string";
+
+// a set operation, on two int sets
+type set-op = "union" | "inter" | "diff";
 
 // a float type's values (kind: f32, f64)
 resource NumSet { kind: string, set: ValueSet, }
@@ -108,16 +111,14 @@ module semtype {
                 ];
             }
             tuple-type(xs) => {
-                let fields: list<SemType> = [];
-                for item in xs { fields.push(translate(symbols, item)); }
+                let fields = xs.map({ item -> translate(symbols, item) });
                 meaning.products = [conj(atom("tuple/{xs.len()}", "", fields)),];
             }
             union-type(xs) => {
                 for member in xs { meaning = union(meaning, translate(symbols, member)); }
             }
             anon-record(anonymous) => {
-                let fields: list<SemType> = [];
-                for item in anonymous.types { fields.push(translate(symbols, item)); }
+                let fields = anonymous.types.map({ item -> translate(symbols, item) });
                 meaning.products = [conj(atom(anon-tag(anonymous.fields), "", fields)),];
             }
             // readonly: a list's items covariant (no one writes them through it), as long as they
@@ -148,15 +149,12 @@ module semtype {
         meaning
     }
 
-    // a type, a literal's left open taken as C takes it (an integer's s32, a float's f32)
+    // a type, a literal's left open taken as C takes it (unsettled-number's: an integer's s32, a
+    // float's f32)
     settled: func(t0: Type) -> Type {
         let resolved = resolve(t0);
         match resolved {
-            var(variable) => {
-                if variable.kind == 1 { return Type.num("s32"); }
-                if variable.kind == 2 { return Type.num("f32"); }
-                resolved
-            }
+            var(variable) => if variable.kind == 0 { resolved } else { unsettled-number(variable.kind) },
             _ => resolved,
         }
     }
@@ -219,8 +217,7 @@ module semtype {
         let type-name = intern(name);
         let out: list<Conj> = [];
         if symbols.records.has(type-name) {
-            let fields: list<SemType> = [];
-            for field in symbols.records[type-name].field-types { fields.push(translate(symbols, field)); }
+            let fields = symbols.records[type-name].field-types.map({ field -> translate(symbols, field) });
             out.push(conj(atom(name, name, fields)));
             return out;
         }
@@ -262,7 +259,7 @@ module semtype {
 
     keys-or: func(left: list<string>, right: list<string>) -> list<string> {
         let out: list<string> = [];
-        for key in left { out.push(key); }
+        out.extend(left);
         for key in right {
             if !contains(left, key) { out.push(key); }
         }
@@ -270,19 +267,11 @@ module semtype {
     }
 
     keys-and: func(left: list<string>, right: list<string>) -> list<string> {
-        let out: list<string> = [];
-        for key in left {
-            if contains(right, key) { out.push(key); }
-        }
-        out
+        left.filter({ key -> contains(right, key) })
     }
 
     keys-but: func(left: list<string>, right: list<string>) -> list<string> {
-        let out: list<string> = [];
-        for key in left {
-            if !contains(right, key) { out.push(key); }
-        }
-        out
+        left.filter({ key -> !contains(right, key) })
     }
 
     nums-with: func(
@@ -320,7 +309,7 @@ module semtype {
         let meaning = nothing();
         // hi..hi of the kind's least: no value (h - 1 would wrap to its greatest)
         if !inclusive {
-            if high == -9223372036854775807 as s64 - 1 { return meaning; }
+            if high == s64.MIN { return meaning; }
             high = high - 1;
         }
         if low <= high {
@@ -341,8 +330,6 @@ module semtype {
 
     // every value of a kind, as ranges (a char: the Unicode scalar values, the surrogates out)
     domain: func(kind: string) -> list<Interval> {
-        let s64-min = -9223372036854775807 as s64 - 1;
-        let s64-max = 9223372036854775807 as s64;
         if kind == "char" { return [{ lo: 0, hi: 55295, }, { lo: 57344, hi: 1114111, },]; }
         if kind == "s8" { return [{ lo: -128, hi: 127, },]; }
         if kind == "s16" { return [{ lo: -32768, hi: 32767, },]; }
@@ -351,7 +338,7 @@ module semtype {
         if kind == "u16" { return [{ lo: 0, hi: 65535, },]; }
         if kind == "u32" { return [{ lo: 0, hi: 4294967295, },]; }
         // s64, and u64 moved down by 2^63: all of an s64
-        [{ lo: s64-min, hi: s64-max, },]
+        [{ lo: s64.MIN, hi: s64.MAX, },]
     }
 
     // a literal's key (decimal, - before a negative) as the kind's value (a u64's moved down)
@@ -359,7 +346,7 @@ module semtype {
         let neg = key.len() > 0 && key.byte-at(0) == 45;
         let mag: u64 = 0;
         for index in (if neg { 1 } else { 0 })..key.len() { mag = mag * 10 + (key.byte-at(index) - 48) as u64; }
-        if kind == "u64" { return (mag as s64) ^ (-9223372036854775807 as s64 - 1); }
+        if kind == "u64" { return (mag as s64) ^ s64.MIN; }
         let value = mag as s64;
         if neg { 0 - value } else { value }
     }
@@ -367,7 +354,7 @@ module semtype {
     // a decimal one less, exactly (as text: no width wraps it): "0" is "-1", "-5" is "-6"
     decimal-before: func(key: string) -> string {
         if key == "0" { return "-1"; }
-        if key.len() > 0 && key.byte-at(0) == 45 { return "-" + decimal-after(key.substring(1, key.len())); }
+        if key.len() > 0 && key.byte-at(0) == 45 { return "-" + decimal-after(key.tail(1)); }
         let digits: list<s64> = [];
         for index in 0..key.len() { digits.push(key.byte-at(index) - 48); }
         let index = digits.len() - 1;
@@ -407,11 +394,7 @@ module semtype {
         }
     }
 
-    digits-text: func(digits: list<s64>) -> string {
-        let out = "";
-        for digit in digits { out = out + from-byte(48 + digit); }
-        out
-    }
+    digits-text: func(digits: list<s64>) -> string { digits.map({ digit -> from-byte(48 + digit) }).join("") }
 
     // how two decimals compare: -1, 0 or 1, exactly
     decimal-order: func(left: string, right: string) -> s64 {
@@ -419,17 +402,15 @@ module semtype {
         let bn = right.len() > 0 && right.byte-at(0) == 45;
         if an && !bn { return -1; }
         if bn && !an { return 1; }
-        let left-digits = if an { left.substring(1, left.len()) } else { left };
-        let right-digits = if bn { right.substring(1, right.len()) } else { right };
-        let order = 0;
-        if left-digits.len() != right-digits.len() { order = if left-digits.len() < right-digits.len() { -1 } else { 1 }; }
-        else {
-            for index in 0..left-digits.len() {
-                if order == 0 && left-digits.byte-at(index) != right-digits.byte-at(index) {
-                    order = if left-digits.byte-at(index) < right-digits.byte-at(index) { -1 } else { 1 };
-                }
-            }
-        }
+        let left-digits = if an { left.tail(1) } else { left };
+        let right-digits = if bn { right.tail(1) } else { right };
+        // more digits is more; as many, the first digit apart tells
+        let apart = if left-digits.len() != right-digits.len() {
+            left-digits.len() - right-digits.len()
+        } else {
+            left-digits.compare(right-digits)
+        };
+        let order = if apart < 0 { -1 } else if apart > 0 { 1 } else { 0 };
         if an { 0 - order } else { order }
     }
 
@@ -437,15 +418,15 @@ module semtype {
     // at the kind's least
     key-before: func(kind: string, key: string) -> string {
         let value = key-value(kind, key);
-        if value == -9223372036854775807 as s64 - 1 { return key; }
+        if value == s64.MIN { return key; }
         let below = value - 1;
-        if kind == "u64" { return "{(below ^ (-9223372036854775807 as s64 - 1)) as u64}"; }
+        if kind == "u64" { return "{(below ^ s64.MIN) as u64}"; }
         "{below}"
     }
 
     // a kind's value as a pattern shows it
     value-text: func(kind: string, value: s64) -> string {
-        if kind == "u64" { return "{(value ^ (-9223372036854775807 as s64 - 1)) as u64}"; }
+        if kind == "u64" { return "{(value ^ s64.MIN) as u64}"; }
         if kind == "char" {
             if value > 32 && value < 127 && value != 39 && value != 92 { return "'{from-byte(value as s64)}'"; }
             return "{value} as char";
@@ -460,9 +441,9 @@ module semtype {
         if same-ranges(integers.ranges, all) { return "_"; }
         if integers.kind == "u64" || integers.kind == "char" { return value-text(integers.kind, integers.ranges[0].lo); }
         for interval in integers.ranges {
-            if interval.hi >= 0 { return value-text(integers.kind, if interval.lo > 0 { interval.lo } else { 0 }); }
+            if interval.hi >= 0 { return value-text(integers.kind, number.max(interval.lo, 0)); }
         }
-        value-text(integers.kind, integers.ranges[integers.ranges.len() - 1].hi)
+        value-text(integers.kind, integers.ranges.last().hi)
     }
 
     same-ranges: func(left: list<Interval>, right: list<Interval>) -> bool {
@@ -473,7 +454,7 @@ module semtype {
         true
     }
 
-    ints-with: func(left: list<IntSet>, right: list<IntSet>, how: string) -> list<IntSet> {
+    ints-with: func(left: list<IntSet>, right: list<IntSet>, how: set-op) -> list<IntSet> {
         let kinds: list<string> = [];
         for entry in left { kinds.push(entry.kind); }
         for entry in right {
@@ -483,12 +464,10 @@ module semtype {
         for kind in kinds {
             let ra = int-ranges(left, kind);
             let rb = int-ranges(right, kind);
-            let combined = if how == "union" {
-                ranges-or(ra, rb)
-            } else if how == "inter" {
-                ranges-and(ra, rb)
-            } else {
-                ranges-and(ra, ranges-not(rb, domain(kind)))
+            let combined = match how {
+                "union" => ranges-or(ra, rb),
+                "inter" => ranges-and(ra, rb),
+                "diff" => ranges-and(ra, ranges-not(rb, domain(kind))),
             };
             if combined.len() > 0 { out.push({ kind: kind, ranges: combined, }); }
         }
@@ -519,9 +498,9 @@ module semtype {
         let out: list<Interval> = [];
         for interval in all {
             if out.len() > 0 {
-                let last = out[out.len() - 1];
+                let last = out.last();
                 // touching or overlapping: one range (the last's hi at the top meets anything)
-                if last.hi == 9223372036854775807 as s64 || interval.lo <= last.hi + 1 {
+                if last.hi == s64.MAX || interval.lo <= last.hi + 1 {
                     if interval.hi > last.hi { out[out.len() - 1] = { lo: last.lo, hi: interval.hi, }; }
                     continue;
                 }
@@ -535,8 +514,8 @@ module semtype {
         let out: list<Interval> = [];
         for left-interval in left {
             for right-interval in right {
-                let lo = if left-interval.lo > right-interval.lo { left-interval.lo } else { right-interval.lo };
-                let hi = if left-interval.hi < right-interval.hi { left-interval.hi } else { right-interval.hi };
+                let lo = number.max(left-interval.lo, right-interval.lo);
+                let hi = number.min(left-interval.hi, right-interval.hi);
                 if lo <= hi { out.push({ lo: lo, hi: hi, }); }
             }
         }
@@ -571,7 +550,7 @@ module semtype {
             strings: vs-union(left.strings, right.strings),
             opaque: vs-union(left.opaque, right.opaque),
             refs: keys-or(left.refs, right.refs),
-            products: concat-conjs(left.products, right.products),
+            products: left.products.concat(right.products),
         }
     }
 
@@ -582,7 +561,7 @@ module semtype {
         let products: list<Conj> = [];
         for left-product in left.products {
             for right-product in right.products {
-                products.push({ pos: atoms-and(left-product.pos, right-product.pos), neg: atoms-and(left-product.neg, right-product.neg), });
+                products.push({ pos: left-product.pos.concat(right-product.pos), neg: left-product.neg.concat(right-product.neg), });
             }
         }
         // the products of a declared type the other side holds whole
@@ -616,8 +595,8 @@ module semtype {
         for right-product in right.products {
             let next: list<Conj> = [];
             for remaining in rest {
-                for positive in right-product.pos { next.push({ pos: remaining.pos, neg: atoms-and(remaining.neg, [positive,]), }); }
-                for negative in right-product.neg { next.push({ pos: atoms-and(remaining.pos, [negative,]), neg: remaining.neg, }); }
+                for positive in right-product.pos { next.push({ pos: remaining.pos, neg: remaining.neg.concat([positive,]), }); }
+                for negative in right-product.neg { next.push({ pos: remaining.pos.concat([negative,]), neg: remaining.neg, }); }
             }
             rest = inhabited-conjs(symbols, next);
         }
@@ -636,10 +615,10 @@ module semtype {
     // a, its declared types the other side looks inside of (and does not hold whole) opened
     opened: func(symbols: Symbols, given: SemType, other: SemType) -> SemType {
         let refs: list<string> = [];
-        let products = concat-conjs(given.products, []);
+        let products = given.products.copy();
         for reference in given.refs {
             if !contains(other.refs, reference) && mentions(other.products, reference) {
-                for conjunction in open-ref(symbols, reference) { products.push(conjunction); }
+                products.extend(open-ref(symbols, reference));
             } else {
                 refs.push(reference);
             }
@@ -676,20 +655,6 @@ module semtype {
         false
     }
 
-    atoms-and: func(left: list<Atom>, right: list<Atom>) -> list<Atom> {
-        let out: list<Atom> = [];
-        for item in left { out.push(item); }
-        for item in right { out.push(item); }
-        out
-    }
-
-    concat-conjs: func(left: list<Conj>, right: list<Conj>) -> list<Conj> {
-        let out: list<Conj> = [];
-        for item in left { out.push(item); }
-        for item in right { out.push(item); }
-        out
-    }
-
     inhabited-conjs: func(symbols: Symbols, xs: list<Conj>) -> list<Conj> {
         let out: list<Conj> = [];
         for conjunction in xs {
@@ -721,9 +686,12 @@ module semtype {
         }
         if given.refs.len() > 0 { return some("_"); }
         if given.units { return some("()"); }
-        if given.bools == 3 { return some("_"); }
-        if given.bools == 1 { return some("true"); }
-        if given.bools == 2 { return some("false"); }
+        match given.bools {
+            3 => { return some("_"); }
+            1 => { return some("true"); }
+            2 => { return some("false"); }
+            _ => {}
+        }
         for number in given.nums {
             if !vs-empty(number.set) {
                 return some(key-sample(number.set, if is-int(number.kind) { "int" } else { "float" }));
@@ -739,30 +707,22 @@ module semtype {
 
     // a key of a set not held out of it: _ for every value
     key-sample: func(values: ValueSet, kind: key-kind) -> string {
-        if !values.co {
-            let key = values.vals[0];
-            if kind == "char" { return "'{from-byte(decimal(key))}'"; }
-            if kind == "string" { return "\"{key}\""; }
-            return key;
-        }
+        if !values.co { return shown-key(values.vals[0], kind); }
         if values.vals.len() == 0 { return "_"; }
         for index in 0..values.vals.len() + 1 {
-            let key = if kind == "int" {
-                "{index}"
-            } else if kind == "float" {
-                "{index}.5"
-            } else if kind == "char" {
-                "{97 + index}"
-            } else {
-                from-byte(97 + index)
+            let key = match kind {
+                "int" => "{index}",
+                "float" => "{index}.5",
+                "string" => from-byte(97 + index),
             };
-            if !contains(values.vals, key) {
-                if kind == "char" { return "'{from-byte(97 + index)}'"; }
-                if kind == "string" { return "\"{key}\""; }
-                return key;
-            }
+            if !contains(values.vals, key) { return shown-key(key, kind); }
         }
         "_"
+    }
+
+    // a key as a pattern shows it (a string's quoted)
+    @(private) shown-key: func(key: string, kind: key-kind) -> string {
+        if kind == "string" { "\"{key}\"" } else { key }
     }
 
     // a key's digits as a number (a char's code point)
@@ -777,7 +737,7 @@ module semtype {
         if conjunction.pos.len() == 0 { return some("_"); }
         let first = conjunction.pos[0];
         let fields: list<SemType> = [];
-        for field in first.fields { fields.push(field); }
+        fields.extend(first.fields);
         for position in 1..conjunction.pos.len() {
             let positive = conjunction.pos[position];
             if positive.tag != first.tag { return none; }
@@ -792,13 +752,7 @@ module semtype {
         }
         match explore(symbols, fields, negs, 0) {
             some(found) => {
-                let shown: list<string> = [];
-                for field in found {
-                    match sample(symbols, field) {
-                        some(found) => shown.push(found),
-                        none => shown.push("_"),
-                    }
-                }
+                let shown = found.map({ field -> sample(symbols, field).unwrap-or("_") });
                 some(show-product(symbols, first, shown))
             }
             none => none,
@@ -834,24 +788,25 @@ module semtype {
         // an anonymous record's: its fields' names in its tag
         if given.tag == "\{\}" { return "\{\}"; }
         if given.tag.starts-with("\{") {
-            let names = given.tag.substring(1, given.tag.len() - 1).split(",");
-            let parts: list<string> = [];
-            for index in 0..names.len() { parts.push("{names[index]}: {fields[index]}"); }
-            return "\{ " + parts.join(", ") + " \}";
+            return show-fields(given.tag.substring(1, given.tag.len() - 1).split(","), fields);
         }
         if given.owner != "" && symbols.records.has(intern(given.owner)) {
-            let names = symbols.records[intern(given.owner)].fields;
-            let parts: list<string> = [];
-            for index in 0..names.len() { parts.push("{names[index]}: {fields[index]}"); }
-            return "\{ " + parts.join(", ") + " \}";
+            return show-fields(symbols.records[intern(given.owner)].fields, fields);
         }
         let name = if given.owner != "" {
-            given.tag.substring(given.owner.len() + 1, given.tag.len())
+            given.tag.tail(given.owner.len() + 1)
         } else {
             given.tag
         };
         if fields.len() == 1 { return "{name}({fields[0]})"; }
         name
+    }
+
+    // a record's fields shown, each by its name
+    @(private) show-fields: func(names: list<string>, fields: list<string>) -> string {
+        let parts: list<string> = [];
+        for index in 0..names.len() { parts.push("{names[index]}: {fields[index]}"); }
+        "\{ " + parts.join(", ") + " \}"
     }
 
     // ================================================================ literals

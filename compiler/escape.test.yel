@@ -12,6 +12,15 @@ module escape-tests {
         (lowered, lowering.func-named(lowered, name))
     }
 
+    // which parameters a func (by name) writes, and which of them as observe counts it
+    @(private) written-params: func(lowered: Lowered, name: string) -> list<bool> {
+        lowered.facts.param-writes[lowering.func-named(lowered, name).name]
+    }
+
+    @(private) changed-params: func(lowered: Lowered, name: string) -> list<bool> {
+        lowered.facts.param-changes[lowering.func-named(lowered, name).name]
+    }
+
     // a parameter given back is the result; a literal is a new one
     @(test) gives-back-a-parameter: async func() {
         let (lowered, same) = wait summary(c"
@@ -30,7 +39,7 @@ module escape-tests {
 
     // a parameter pushed to is written; one only read is not; and through a func that writes it
     @(test) writes-through-calls: async func() {
-        let (lowered, add) = wait summary(c"
+        let lowered = wait lowering.built(c"
             add: func(items: list<s64>) { items.push(1); }
             size: func(items: list<s64>) -> s64 { items.len() }
             again: func(items: list<s64>) { add(items); }
@@ -40,18 +49,16 @@ module escape-tests {
                 again(items);
                 let count = size(items);
             }
-        ", "add");
-        expect.equal(lowered.facts.param-writes[add.name], [true,]);
-        let size = lowering.func-named(lowered, "size");
-        expect.equal(lowered.facts.param-writes[size.name], [false,]);
-        let again = lowering.func-named(lowered, "again");
-        expect.equal(lowered.facts.param-writes[again.name], [true,]);
+        ");
+        expect.equal(written-params(lowered, "add"), [true,]);
+        expect.equal(written-params(lowered, "size"), [false,]);
+        expect.equal(written-params(lowered, "again"), [true,]);
     }
 
     // what observe counts as written: not an @(observable) resource's field, written through a
     // list's item (it tells of its own fields), but a plain resource's, and a list of lists' items
     @(test) changes-stop-at-observable-items: async func() {
-        let (lowered, rename) = wait summary(c"
+        let lowered = wait lowering.built(c"
             @(observable) resource sheet { name: string, }
             resource plain { name: string, }
             rename: func(sheets: list<sheet>) -> list<string> { sheets.map({ one -> one.name = \"x\"; one.name }) }
@@ -65,13 +72,11 @@ module escape-tests {
                 let others = rename-plain(items);
                 grow([[1,],]);
             }
-        ", "rename");
-        expect.equal(lowered.facts.param-writes[rename.name], [true,]);
-        expect.equal(lowered.facts.param-changes[rename.name], [false,]);
-        let plain = lowering.func-named(lowered, "rename-plain");
-        expect.equal(lowered.facts.param-changes[plain.name], [true,]);
-        let grow = lowering.func-named(lowered, "grow");
-        expect.equal(lowered.facts.param-changes[grow.name], [true,]);
+        ");
+        expect.equal(written-params(lowered, "rename"), [true,]);
+        expect.equal(changed-params(lowered, "rename"), [false,]);
+        expect.equal(changed-params(lowered, "rename-plain"), [true,]);
+        expect.equal(changed-params(lowered, "grow"), [true,]);
     }
 
     // how many times the func tells observe a field is about to change (the will-set markers its
@@ -147,14 +152,13 @@ module escape-tests {
         ");
         expect.equal(will-sets(lowering.func-named(lowered, "through")), 0);
         expect.equal(will-sets(lowering.func-named(lowered, "direct")), 0);
-        let pick = lowering.func-named(lowered, "pick");
-        expect.equal(lowered.facts.param-changes[pick.name], [false,]);
+        expect.equal(changed-params(lowered, "pick"), [false,]);
     }
 
     // the same of a parameter: a filtered copy sorted writes the copy, not the parameter; but a
     // list of lists filtered holds the parameter's own lists, so pushing into one writes it
     @(test) a-filtered-copy-is-not-its-parameter: async func() {
-        let (lowered, sorted) = wait summary(c"
+        let lowered = wait lowering.built(c"
             sorted: func(items: list<s64>) -> list<s64> {
                 let copy = items.filter({ item -> item > 0 });
                 copy.sort({ left, right -> left < right });
@@ -169,10 +173,9 @@ module escape-tests {
                 let kept = sorted([2, 1,]);
                 grow-some([[1,],]);
             }
-        ", "sorted");
-        expect.equal(lowered.facts.param-writes[sorted.name], [false,]);
-        let grow = lowering.func-named(lowered, "grow-some");
-        expect.equal(lowered.facts.param-writes[grow.name], [true,]);
+        ");
+        expect.equal(written-params(lowered, "sorted"), [false,]);
+        expect.equal(written-params(lowered, "grow-some"), [true,]);
     }
 
     // a parameter pushed into another is kept in it, not let escape

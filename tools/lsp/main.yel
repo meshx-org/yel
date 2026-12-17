@@ -12,6 +12,7 @@
 //                            directory it starts in), beside it the standard library and WIT
 
 from "std:cli" include environment;
+from "std:process" include process;
 
 main: async func(args: list<string>) -> s32 {
     let given = if args.len() > 0 { args[0] } else { default-prelude() };
@@ -49,9 +50,9 @@ main: async func(args: list<string>) -> s32 {
 // the prelude given none: YEL_HOME's, else its own home's (bin/yel-lsp's: the release's root;
 // build/yel-lsp's: the repository's), else the one in the directory it starts in
 default-prelude: func() -> string {
-    for pair in environment.get-environment() {
-        let (name, value) = pair;
-        if name == "YEL_HOME" && value != "" { return value + "/runtime/prelude.yel"; }
+    match process.variable("YEL_HOME") {
+        some(home) => { if home != "" { return home + "/runtime/prelude.yel"; } }
+        none => {}
     }
     let me = executable-path();
     match me.find-last("/") {

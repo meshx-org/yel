@@ -12,7 +12,7 @@ main: func() {
     people.set("ann", first);
     people["ann"].scores.push(9);
     expect.equal("{first.scores}", "[1, 2, 9]");
-    expect.equal("{people}", "map(1)");
+    expect.equal("{people}", "\{\"ann\": \{name: \"a\", scores: [1, 2, 9]\}\}");
     expect.equal(people["ann"].name, "a");
     expect.equal("{people["ann"].scores}", "[1, 2, 9]");
 }

@@ -1,23 +1,20 @@
 // The syntax: tokens, expressions, statements and declarations, their spans, and the types
 // the checker gives them. The whole compiler shares these (they are the package's own).
 
-// where a piece of source is: its first byte's line and column, and the line and column just past
-// its last (columns count bytes from 1)
-// where something is: its source (an index into the program's sources: -1 for what the compiler made),
-// and its first and last line and column
+// where something is: its source (an index into the program's sources: -1 for what the compiler
+// made), its first byte's line and column, and the line and column just past its last (columns
+// count bytes from 1)
 record Span { source: s64, line: s64, col: s64, end-line: s64, end-col: s64, }
 
 // a file the compiler read: its path and its text (the program's sources, in the order read)
 record Source { path: string, text: string, }
 
-// indent: a multiline string's (the spaces taken off each of its lines), -1 for any other token
+// (indent and template are no longer set: -1 and false; nothing reads them, the formatter's own
+// tokens still name them)
 record Token {
     kind: TokenKind,
     text: string,
     span: Span,
-    indent: s64,
-    // a C template (c"..."): a { is an interpolation's only before a name or (
-    template: bool,
     // its bytes in the source: from start to just before end (the formatter prints them as written)
     start: s64,
     end: s64,
@@ -153,9 +150,8 @@ resource Unit { env: bool, }
 nowhere: func() -> Span { { source: -1, line: 0, col: 0, end-line: 0, end-col: 0, } }
 
 // name-span (a call's, a method's, a field's): where its name is written (nowhere for one the
-// compiler made); what a language server takes the name's use to be
-
-// type-args: a generic func's type arguments, which the checker sets
+// compiler made); what a language server takes the name's use to be. type-args: a generic func's
+// type arguments, which the checker sets
 resource Call { name: string, args: list<Expr>, type-args: list<Type>, name-span: Span, }
 
 resource Method { target: Expr, name: string, args: list<Expr>, type-args: list<Type>, name-span: Span, }
@@ -291,13 +287,12 @@ variant Decl {
     type-decl(TypeDecl),
 }
 
-// const name = value; (a literal: a number, a string, a char, a bool), its type written or the
-// value's
-// resolved: target, its names as keys (the checker's)
 // type name = T; (an alias: the same type as T), or type name = distinct T; (a type of its own,
-// held as T)
+// held as T); resolved: target, its names as keys (the checker's)
 resource TypeDecl { span: Span, scope: Scope, name: string, target: Type, resolved: Type, distinct: bool, }
 
+// const name = value; (a literal: a number, a string, a char, a bool), its type written or the
+// value's
 resource ConstDecl { span: Span, scope: Scope, name: string, ty: option<Type>, value: Expr, }
 
 // a global: a value of its own, there for the whole run, written and read by any func (a local of
@@ -741,7 +736,6 @@ enum NodeKind {
     record-field,
     match-expr,
     match-arm,
-    block-expr,
     name-ref,
     field-expr,
     method-call-expr,
@@ -811,7 +805,7 @@ module tree {
 
     // where the builder is
     mark: func(builder: TreeBuilder) -> TreeMark {
-        { depth: builder.open.len(), count: builder.open[builder.open.len() - 1].children.len(), at: builder.at, }
+        { depth: builder.open.len(), count: builder.open.last().children.len(), at: builder.at, }
     }
 
     // a node of kind started at mark: what was built since (the innermost node's children from
@@ -822,9 +816,8 @@ module tree {
             return;
         }
         // (what was built since the mark, off the holder's end: nothing before it copied)
-        let holder = builder.open[builder.open.len() - 1];
-        let taken: list<GreenChild> = [];
-        for index in at.count..holder.children.len() { taken.push(holder.children[index]); }
+        let holder = builder.open.last();
+        let taken = holder.children.tail(at.count);
         for index in at.count..taken.len() + at.count { holder.children.pop(); }
         builder.open.push({ kind: kind, children: taken, });
     }
@@ -841,8 +834,6 @@ module tree {
         builder.at = token.end;
     }
 
-    @(private) is-space: func(byte: s64) -> bool { byte == 32 || byte == 9 || byte == 10 || byte == 13 }
-
     // the whitespace and comments up to byte end, each a token (and a character no token starts
     // with, the lexer's error: unknown)
     trivia: func(builder: TreeBuilder, end: s64) {
@@ -850,28 +841,33 @@ module tree {
         loop {
             if at >= end { break; }
             let from = at;
-            if builder.text.byte-at(at) == 47 && at + 1 < end && builder.text.byte-at(at + 1) == 47 {
+            if comment-at(builder.text, at, end) {
                 loop {
-                    if at >= end || builder.text.byte-at(at) == 10 { break; }
+                    if at >= end || builder.text.byte-at(at) == NEWLINE { break; }
                     at += 1;
                 }
                 add(builder, TokenKind.comment, builder.text.substring(from, at));
-            } else if is-space(builder.text.byte-at(at)) {
+            } else if char.is-whitespace(builder.text.byte-at(at)) {
                 loop {
-                    if at >= end || !is-space(builder.text.byte-at(at)) { break; }
+                    if at >= end || !char.is-whitespace(builder.text.byte-at(at)) { break; }
                     at += 1;
                 }
                 add(builder, TokenKind.space, builder.text.substring(from, at));
             } else {
                 // (a character no token starts with: the lexer's error, kept as it is)
                 loop {
-                    if at >= end || is-space(builder.text.byte-at(at)) || (builder.text.byte-at(at) == 47 && at + 1 < end && builder.text.byte-at(at + 1) == 47) { break; }
+                    if at >= end || char.is-whitespace(builder.text.byte-at(at)) || comment-at(builder.text, at, end) { break; }
                     at += 1;
                 }
                 add(builder, TokenKind.unknown, builder.text.substring(from, at));
             }
         }
         if end > builder.at { builder.at = end; }
+    }
+
+    // whether a // comment starts at byte at (before end)
+    @(private) comment-at: func(text: string, at: s64, end: s64) -> bool {
+        text.byte-at(at) == SLASH && at + 1 < end && text.byte-at(at + 1) == SLASH
     }
 
     // the tree whole: what is left of the file (trivia) its root's, every node still open finished
@@ -1087,7 +1083,7 @@ module tree {
     // it, then the nodes it is in, innermost first
     self-and-ancestors: func(node: SyntaxNode) -> list<SyntaxNode> {
         let out = [node,];
-        for ancestor in ancestors(node) { out.push(ancestor); }
+        out.extend(ancestors(node));
         out
     }
 
@@ -1130,7 +1126,7 @@ module tree {
     // where each line of text starts (a byte): what a line and a column are found by
     line-starts: func(text: string) -> list<s64> {
         let out: list<s64> = [0,];
-        for index in 0..text.len() { if text.byte-at(index) == 10 { out.push(index + 1); } }
+        for index in 0..text.len() { if text.byte-at(index) == NEWLINE { out.push(index + 1); } }
         out
     }
 
@@ -1151,7 +1147,7 @@ module tree {
         if line < 1 { return 0; }
         if line > lines.len() { return length; }
         let found = lines[line - 1] + col - 1;
-        if found > length { length } else { found }
+        number.min(found, length)
     }
 
     // ---- places: a byte offset as a line and a column (from 1, columns in bytes), and back
@@ -1174,7 +1170,7 @@ module tree {
         let line = 1;
         let start = 0;
         for index in 0..at {
-            if index < text.len() && text.byte-at(index) == 10 {
+            if index < text.len() && text.byte-at(index) == NEWLINE {
                 line += 1;
                 start = index + 1;
             }

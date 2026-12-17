@@ -4,22 +4,23 @@
 // dropped) or where tiny, so the program grows no bigger; speed: up to 40 statements too. Funcs no
 // longer called are dropped; then every record that never escapes its func goes on its stack.
 
+// a body copied into another func: its locals from base, its labels from lbase, its returns
+// leaving block exit with their value in dest (-1: none)
+resource Clone { base: s64, lbase: s64, exit: s64, dest: s64, }
+
 module opt {
     // a func's size: its statements, nested ones counted
     size: func(body: list<Node>) -> s64 { flatten(body).len() }
 
     // whether a func can reach itself through its calls
     recursive: func(facts: Facts, name: Name) -> bool {
-        let seen: map<Name, bool> = map.new();
+        let seen: set<Name> = set.new();
         let todo: list<Name> = [name,];
-        let first = true;
         loop {
             if todo.len() == 0 { return false; }
             let current = todo.pop();
-            if !first && current == name { return true; }
-            first = false;
             if !seen.has(current) && facts.callees.has(current) {
-                seen.set(current, true);
+                seen.add(current);
                 for callee in facts.callees[current] {
                     if callee == name { return true; }
                     todo.push(callee);
@@ -78,14 +79,14 @@ module opt {
     reachable: func(funcs: list<IrFunc>, roots: list<string>) -> list<IrFunc> {
         let by-name: map<Name, IrFunc> = map.new();
         for function in funcs { by-name.set(function.name, function); }
-        let reached: map<Name, bool> = map.new();
+        let reached: set<Name> = set.new();
         let todo: list<Name> = [];
         for root in roots { todo.push(intern(root)); }
         loop {
             if todo.len() == 0 { break; }
             let current = todo.pop();
             if !reached.has(current) && by-name.has(current) {
-                reached.set(current, true);
+                reached.add(current);
                 let out: list<Name> = [];
                 calls(by-name[current].body, out, map.new());
                 for statement in flatten(by-name[current].body) { func-refs(statement, out); }
@@ -93,7 +94,7 @@ module opt {
                     todo.push(callee);
                     // an async func's call begun (s_<name>): its step (u_<name>)
                     let text = name-text(callee);
-                    if starts-at(text, 0, "s_") { todo.push(intern("u_" + text.substring(2, text.len()))); }
+                    if text.starts-with("s_") { todo.push(intern("u_" + text.tail(2))); }
                 }
             }
         }
@@ -104,9 +105,9 @@ module opt {
     // (main, and each exported func)
     optimize: func(
         funcs: list<IrFunc>,
-        pointer-types: map<Name, bool>,
+        pointer-types: set<Name>,
         value-payloads: map<Name, list<Type>>,
-        func-holders: map<Name, bool>,
+        func-holders: set<Name>,
         mode: string,
         roots: list<string>,
         wit: set<Name>,
@@ -126,7 +127,7 @@ module opt {
             externs: externs,
             pointer-types: pointer-types,
             value-payloads: value-payloads,
-            observable-types: map.new(),
+            observable-types: set.new(),
             func-holders: func-holders,
             groups: map.new(),
             callees: map.new(),
@@ -140,17 +141,17 @@ module opt {
         for function in funcs { calls(function.body, [], counts); }
         let rooted: set<Name> = set.new();
         for root in roots { rooted.add(intern(root)); }
-        let inline: map<Name, bool> = map.new();
+        let inline: set<Name> = set.new();
+        let small = if mode == "speed" { 40 } else { 0 };
         for function in funcs {
             let count = counts.get-or(function.name, 0);
-            let small = if mode == "speed" { 40 } else { 0 };
             if !rooted.has(function.name) && count > 0 && (count == 1 || size(function.body) <= small)
                 && returns-fresh(facts, function) && !recursive(facts, function.name) {
-                inline.set(function.name, true);
+                inline.add(function.name);
             }
         }
         // callees before their callers, so what is inlined is already inlined into
-        let done: map<Name, bool> = map.new();
+        let done: set<Name> = set.new();
         for function in funcs { inline-into(facts, function, inline, done); }
         // what is still called (from a root) is kept
         let kept = reachable(funcs, roots);
@@ -159,9 +160,9 @@ module opt {
         kept
     }
 
-    inline-into: func(facts: Facts, function: IrFunc, inline: map<Name, bool>, done: map<Name, bool>) {
+    inline-into: func(facts: Facts, function: IrFunc, inline: set<Name>, done: set<Name>) {
         if done.has(function.name) { return; }
-        done.set(function.name, true);
+        done.add(function.name);
         let out: list<Name> = [];
         calls(function.body, out, map.new());
         for callee in out {
@@ -173,7 +174,7 @@ module opt {
     }
 
     // a body with the calls of funcs to inline spliced in, in place
-    inline-body: func(facts: Facts, function: IrFunc, body: list<Node>, inline: map<Name, bool>) {
+    inline-body: func(facts: Facts, function: IrFunc, body: list<Node>, inline: set<Name>) {
         let out: list<Node> = [];
         for statement in body {
             let target = callee(statement).unwrap-or(function.name);
@@ -182,7 +183,7 @@ module opt {
                     assign(assignment) => assignment.dest,
                     _ => -1,
                 };
-                for spliced in splice(function, facts.funcs[target], value(statement), dest) { out.push(spliced); }
+                out.extend(splice(function, facts.funcs[target], value(statement), dest));
             } else {
                 for index in 0..nested-count(statement) { inline-body(facts, function, nested-body(statement, index), inline); }
                 out.push(statement);
@@ -191,10 +192,10 @@ module opt {
         replace-body(body, out);
     }
 
-    // a call of g in f, as g's body (its params given the arguments, its returns leaving the block
-    // with their value in dest)
-    splice: func(function: IrFunc, inlined: IrFunc, call-n: Node, dest: s64) -> list<Node> {
-        let args = match call-n.kind {
+    // a call (site) of g in f, as g's body (its params given the arguments, its returns leaving
+    // the block with their value in dest)
+    splice: func(function: IrFunc, inlined: IrFunc, site: Node, dest: s64) -> list<Node> {
+        let args = match site.kind {
             call(called) => called.args,
             _ => [],
         };
@@ -208,13 +209,7 @@ module opt {
         out.push(block-stmt(clone-body(called, inlined.body), label));
         out
     }
-}
 
-// a body copied into another func: its locals from base, its labels from lbase, its returns
-// leaving block exit with their value in dest (-1: none)
-resource Clone { base: s64, lbase: s64, exit: s64, dest: s64, }
-
-module opt {
     clone-body: func(cloning: Clone, body: list<Node>) -> list<Node> {
         let out: list<Node> = [];
         for statement in body {
@@ -231,23 +226,19 @@ module opt {
 
     clone-label: func(cloning: Clone, label: s64) -> s64 { if label >= 0 { label + cloning.lbase } else { label } }
 
-    clone-all: func(cloning: Clone, ns: list<Node>) -> list<Node> {
-        let out: list<Node> = [];
-        for statement in ns { out.push(clone(cloning, statement)); }
-        out
-    }
+    clone-all: func(cloning: Clone, ns: list<Node>) -> list<Node> { ns.map({ statement -> clone(cloning, statement) }) }
 
     clone-some: func(cloning: Clone, optional: option<Node>) -> option<Node> {
-        match optional {
-            some(node) => some(clone(cloning, node)),
-            none => none,
-        }
+        optional.map({ node -> clone(cloning, node) })
     }
 
-    // a node copied: its type and effects kept
+    // a node copied: its type, effects and span kept
     clone: func(cloning: Clone, node: Node) -> Node {
         let kind = match node.kind {
-            const(_) => node.kind,
+            // (what holds no local, label or node: the same; an async func's states too, its own: it
+            // is never inlined)
+            const(_) | halt | resume(_) | suspend(_) | func-ref(_) | size-of(_) | type-arg(_) | global(_) | scan(_)
+                | static-list(_) | descriptor(_) => node.kind,
             local(slot) => Kind.local(slot + cloning.base),
             assign(assignment) => Kind.assign({ dest: assignment.dest + cloning.base, value: clone(cloning, assignment.value), }),
             bin(binary) => Kind.bin({ op: binary.op, a: clone(cloning, binary.a), b: clone(cloning, binary.b), }),
@@ -274,13 +265,8 @@ module opt {
             }),
             return(returned) => Kind.return(clone(cloning, returned)),
             unreachable(unreachable) => Kind.unreachable({ value: clone(cloning, unreachable.value), formatter: unreachable.formatter, }),
-            halt => node.kind,
-            // an async func's states (it is never inlined: its own)
-            resume(_) => node.kind,
-            suspend(_) => node.kind,
             yield(yielded) => Kind.yield(clone(cloning, yielded)),
             call(called) => Kind.call({ key: called.key, c-name: called.c-name, name: called.name, args: clone-all(cloning, called.args), }),
-            func-ref(_) => node.kind,
             call-ref(reference) => Kind.call-ref({
                 callee: clone(cloning, reference.callee),
                 args: clone-all(cloning, reference.args),
@@ -306,14 +292,10 @@ module opt {
             interp(interpolation) => Kind.interp({ parts: clone-all(cloning, interpolation.parts), formatters: interpolation.formatters, }),
             deref(operand) => Kind.deref(clone(cloning, operand)),
             address-of(operand) => Kind.address-of(clone(cloning, operand)),
-            size-of(measured) => Kind.size-of(measured),
-            type-arg(_) => node.kind,
-            global(_) => node.kind,
-            scan(_) => node.kind,
-            static-list(_) => node.kind,
-            descriptor(_) => node.kind,
             element(element) => Kind.element({ base: clone(cloning, element.base), index: clone(cloning, element.index), item: element.item, }),
         };
-        new-node(kind, node.ty, node.fx)
+        let copy = new-node(kind, node.ty, node.fx);
+        copy.span = node.span;
+        copy
     }
 }

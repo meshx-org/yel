@@ -212,18 +212,43 @@ module json {
         json.value.null
     }
 
-    // the number's text as written (its shape checked loosely: what parse-int reads is checked
-    // there)
+    // the number's text as written, its shape JSON's: a - or not, 0 or digits not starting with
+    // 0, then a . and digits or not, then an e or E, a + or - or not, and digits or not
     read-number: func(reader: state) -> json.value {
         let start = reader.at;
-        loop {
-            let byte = peek(reader);
-            let part = (byte >= 48 && byte <= 57) || byte == 45 || byte == 43 || byte == 46
-                || byte == 101 || byte == 69;
-            if !part { break; }
+        if peek(reader) == 45 { reader.at += 1; }
+        if peek(reader) == 48 {
             reader.at += 1;
+        } else if !digits(reader) {
+            fail(reader, "a number needs a digit");
+            return json.value.null;
+        }
+        if peek(reader) == 46 {
+            reader.at += 1;
+            if !digits(reader) {
+                fail(reader, "a number needs a digit after its .");
+                return json.value.null;
+            }
+        }
+        if peek(reader) == 101 || peek(reader) == 69 {
+            reader.at += 1;
+            if peek(reader) == 43 || peek(reader) == 45 { reader.at += 1; }
+            if !digits(reader) {
+                fail(reader, "a number needs a digit in its exponent");
+                return json.value.null;
+            }
         }
         json.value.number(reader.text.substring(start, reader.at))
+    }
+
+    // the digits where the reader is, passed over: whether there was one
+    digits: func(reader: state) -> bool {
+        let start = reader.at;
+        loop {
+            if !is-digit(peek(reader)) { break; }
+            reader.at += 1;
+        }
+        reader.at > start
     }
 
     // a string's value, its escapes undone (\u as UTF-8, a surrogate pair as its one code point)
@@ -252,9 +277,23 @@ module json {
             else if escape == 116 { out.push-byte(9); }
             else if escape == 117 {
                 let code = read-hex(reader);
-                if code >= 0xD800 && code <= 0xDBFF && reader.text.starts-at(reader.at, "\\u") {
+                // a surrogate (UTF-16's half of a char past U+FFFF): a high one and then a low
+                // one, as one char; else no char, and no UTF-8
+                if code >= 0xDC00 && code <= 0xDFFF {
+                    fail(reader, "a low surrogate with no high one before it");
+                    return "";
+                }
+                if code >= 0xD800 && code <= 0xDBFF {
+                    if !reader.text.starts-at(reader.at, "\\u") {
+                        fail(reader, "a high surrogate with no low one after it");
+                        return "";
+                    }
                     reader.at += 2;
                     let low = read-hex(reader);
+                    if low < 0xDC00 || low > 0xDFFF {
+                        fail(reader, "a high surrogate with no low one after it");
+                        return "";
+                    }
                     code = 0x10000 + (code - 0xD800) * 1024 + (low - 0xDC00);
                 }
                 push-utf8(out, code);
@@ -269,16 +308,14 @@ module json {
     // four hex digits' value
     read-hex: func(reader: state) -> s64 {
         let value = 0;
-        for index in 0..4 {
-            let byte = peek(reader);
-            let digit = if byte >= 48 && byte <= 57 { byte - 48 } else if byte >= 97
-                && byte <= 102 { byte - 87 } else if byte >= 65
-                && byte <= 70 { byte - 55 } else { -1 };
-            if digit < 0 {
-                fail(reader, "expected four hex digits");
-                return 0;
+        for _place in 0..4 {
+            match to-digit(peek(reader), 16) {
+                some(digit) => { value = value * 16 + digit; }
+                none => {
+                    fail(reader, "expected four hex digits");
+                    return 0;
+                }
             }
-            value = value * 16 + digit;
             reader.at += 1;
         }
         value

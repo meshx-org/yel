@@ -1,0 +1,27 @@
+// ---
+// description: fs writes files (made, or emptied first), reads them, lists a directory sorted, makes directories with their parents and takes a tree away
+// features: [fs]
+// skip: [interp]
+// ---
+from "std:fs" include fs;
+from "std:testing" include expect;
+
+main: async func() {
+    let dir = "build/fs-test-std-fs";
+    let _ = wait fs.remove-all(dir);
+    expect.ok(wait fs.make-dirs(dir + "/a/b"));
+    expect.ok(wait fs.make-dirs(dir + "/a/b"));
+    expect.ok(wait fs.write-text(dir + "/a/b/two.txt", "2\n"));
+    expect.ok(wait fs.write-text(dir + "/a/one.txt", "one"));
+    expect.equal(expect.ok(wait fs.read-text(dir + "/a/one.txt")), "one");
+    expect.ok(wait fs.write-text(dir + "/a/one.txt", "1"));
+    expect.equal(expect.ok(wait fs.read-text(dir + "/a/one.txt")), "1");
+    expect.err(wait fs.read-text(dir + "/a/none.txt"));
+    expect.equal(expect.ok(wait fs.entries(dir + "/a")), ["b", "one.txt",]);
+    expect.holds(wait fs.exists(dir + "/a/b/two.txt"));
+    expect.holds(wait fs.is-dir(dir + "/a/b"));
+    expect.holds(!(wait fs.is-dir(dir + "/a/one.txt")));
+    expect.ok(wait fs.remove-all(dir));
+    expect.holds(!(wait fs.exists(dir)));
+    expect.ok(wait fs.remove-all(dir));
+}

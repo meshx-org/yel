@@ -34,17 +34,26 @@ resource BitWriter {
 // (each a module string constant's), its funcs, its attributes, and its target
 resource BcModule {
     triple: string,
-    type-keys: list<string>,
     type-codes: list<s64>,
     type-operands: list<list<u64>>,
+    // each type's index by its key
+    type-index: map<string, s64>,
     globals: list<BcGlobal>,
     funcs: list<BcFunc>,
+    // the first func and global of each name; the first constant global of each bytes (a
+    // string's: one of no bytes may be a variable's, aligned to 1 as they are), and of each C
+    // string's
+    func-index: map<string, s64>,
+    global-index: map<string, s64>,
+    byte-globals: map<string, s64>,
+    c-string-globals: map<string, s64>,
     // attribute groups (each a param's attributes: its index, then theirs, as PARAMATTR_GRP_CODE_ENTRY
-    // has them), and attribute sets (a func's or a call's: its groups, numbered from 1)
-    group-keys: list<string>,
+    // has them), and attribute sets (a func's or a call's: its groups, numbered from 1), each's
+    // index by its key
     groups: list<list<u64>>,
-    set-keys: list<string>,
+    group-index: map<string, s64>,
     sets: list<list<u64>>,
+    set-index: map<string, s64>,
     // debug info: whether it is made, what made it (the compile unit's producer), and the source
     // files (absolute paths), each a DIFile
     debug: bool,
@@ -58,7 +67,7 @@ resource BcModule {
 // a debug type (a DIType): basic (kind 0: its name, size in bits, DWARF encoding), a pointer (1: to
 // base), a struct's member (2: its name, base, size and offset in bits), or a struct (3: its name,
 // size, and members: indices of member types). Each is one metadata record, a struct two (the node
-// of its members, then itself)
+// of its members, then itself); made by debug-basic, debug-pointer, debug-member, debug-struct
 resource BcDebugType { kind: s64, name: string, size: s64, encoding: s64, base: s64, offset: s64, members: list<s64>, }
 
 // a local's debug info (its DILocalVariable): its name, where it is declared, which parameter it
@@ -95,7 +104,8 @@ resource BcGlobal { name: string, ty: s64, bytes: string, terminated: bool, exte
 
 // an element of a global's aggregate (a struct's field, an array's item): of type ty, an integer
 // (kind 0, value its bits), null (1: a value of zeros), another global's address (2, value its
-// index), or a func's (3, value its index)
+// index), or a func's (3, value its index); made by element-integer, element-null, element-global,
+// element-func
 resource BcElement { ty: s64, kind: s64, value: u64, }
 
 // a func: its name and function type, whether it has a body (else it is declared: the C runtime's,
@@ -117,6 +127,8 @@ resource BcFunc {
     const-values: list<u64>,
     // 0 an integer, 1 null, 2 undefined (an aggregate to fill), 3 a float (its IEEE bits)
     const-kinds: list<s64>,
+    // each constant's index by its key (its type, value and kind)
+    const-index: map<string, s64>,
     blocks: list<list<BcInst>>,
     // how many of its instructions give a value (the next one's number)
     values: s64,
@@ -236,22 +248,41 @@ module bitcode {
 
     module-of: func(triple: string) -> BcModule {
         {
-            triple: triple, type-keys: [], type-codes: [], type-operands: [], globals: [], funcs: [],
-            group-keys: [], groups: [], set-keys: [], sets: [], debug: false, producer: "", files: [],
-            debug-types: [], debug-type-keys: map.new(),
+            triple: triple, type-codes: [], type-operands: [], type-index: map.new(), globals: [], funcs: [],
+            func-index: map.new(), global-index: map.new(), byte-globals: map.new(), c-string-globals: map.new(),
+            groups: [], group-index: map.new(), sets: [], set-index: map.new(), debug: false, producer: "",
+            files: [], debug-types: [], debug-type-keys: map.new(),
         }
     }
+
+    // ---- types (TYPE_CODE_*: void 2, float 3, double 4, integer 7, array 11, vector 12, struct 18,
+    // function 21, pointer 25)
 
     // a type's id: its record's, made once
     type-id: func(compilation: BcModule, code: s64, operands: list<u64>) -> s64 {
         let key = "{code}:{operands:?}";
-        let at = compilation.type-keys.index-of(key);
-        if at >= 0 { return at; }
-        compilation.type-keys.push(key);
-        compilation.type-codes.push(code);
-        compilation.type-operands.push(operands);
-        compilation.type-keys.len() - 1
+        match compilation.type-index.get(key) {
+            some(at) => at,
+            none => {
+                compilation.type-codes.push(code);
+                compilation.type-operands.push(operands);
+                compilation.type-index.set(key, compilation.type-codes.len() - 1);
+                compilation.type-codes.len() - 1
+            }
+        }
     }
+
+    // an integer type's width in bits (-1 for another type)
+    int-width: func(compilation: BcModule, ty: s64) -> s64 {
+        if compilation.type-codes[ty] == 7 { compilation.type-operands[ty][0] as s64 } else { -1 }
+    }
+
+    is-pointer: func(compilation: BcModule, ty: s64) -> bool { compilation.type-codes[ty] == 25 }
+
+    // a function type's result, and its param at an index
+    result-of: func(compilation: BcModule, fn-ty: s64) -> s64 { compilation.type-operands[fn-ty][1] as s64 }
+
+    param-of: func(compilation: BcModule, fn-ty: s64, index: s64) -> s64 { compilation.type-operands[fn-ty][2 + index] as s64 }
 
     void-type: func(compilation: BcModule) -> s64 { type-id(compilation, 2, []) }
 
@@ -287,26 +318,34 @@ module bitcode {
         type-id(compilation, 21, operands)
     }
 
+    // ---- funcs
+
     // a func added: its index (its value, after the globals')
     add-func: func(compilation: BcModule, name: string, ty: s64, params: s64, defined: bool, internal: bool) -> s64 {
         compilation.funcs.push({
             name: name, ty: ty, defined: defined, internal: internal, params: params, attributes: 0, param-attributes: [], function-attributes: [],
-            const-types: [], const-values: [], const-kinds: [], blocks: [[],], values: 0, subprogram: none, line: 0,
-            col: 0, variables: [],
+            const-types: [], const-values: [], const-kinds: [], const-index: map.new(), blocks: [[],], values: 0, subprogram: none,
+            line: 0, col: 0, variables: [],
         });
+        if !compilation.func-index.has(name) { compilation.func-index.set(name, compilation.funcs.len() - 1); }
         compilation.funcs.len() - 1
     }
 
     // the func of that name, declared where it is not there yet (the runtime's, libc's)
     declared: func(compilation: BcModule, name: string, ty: s64, params: s64) -> s64 {
-        for index in 0..compilation.funcs.len() {
-            if compilation.funcs[index].name == name {
+        match compilation.func-index.get(name) {
+            some(at) => {
                 // one function, one type: calls made by another would read their values wrong
-                if compilation.funcs[index].ty != ty { panic("bitcode: {name} declared as two function types"); }
-                return index;
+                if compilation.funcs[at].ty != ty { panic("bitcode: {name} declared as two function types"); }
+                at
             }
+            none => add-func(compilation, name, ty, params, false, false),
         }
-        add-func(compilation, name, ty, params, false, false)
+    }
+
+    // the func of that name, of a result and params, declared where it is not there yet
+    declare: func(compilation: BcModule, name: string, result: s64, params: list<s64>) -> s64 {
+        declared(compilation, name, func-type(compilation, result, params), params.len())
     }
 
     // ---- attributes
@@ -318,25 +357,24 @@ module bitcode {
             if parameter.attributes.len() == 0 { continue; }
             // (a function's own: index 0xFFFFFFFF)
             let group: list<u64> = [if parameter.index < 0 { 4294967295 } else { parameter.index as u64 },];
-            for attribute in parameter.attributes { group.push(attribute); }
-            let key = "{group:?}";
-            let at = compilation.group-keys.index-of(key);
-            if at < 0 {
-                compilation.group-keys.push(key);
-                compilation.groups.push(group);
-                at = compilation.group-keys.len() - 1;
-            }
-            ids.push((at + 1) as u64);
+            group.extend(parameter.attributes);
+            ids.push((indexed(compilation.groups, compilation.group-index, group) + 1) as u64);
         }
         if ids.len() == 0 { return 0; }
-        let key = "{ids:?}";
-        let at = compilation.set-keys.index-of(key);
-        if at < 0 {
-            compilation.set-keys.push(key);
-            compilation.sets.push(ids);
-            at = compilation.set-keys.len() - 1;
+        (indexed(compilation.sets, compilation.set-index, ids) + 1) as u64
+    }
+
+    // an attribute group's or set's index among them (by its key: index), added the first time
+    @(private) indexed: func(made: list<list<u64>>, index: map<string, s64>, operands: list<u64>) -> s64 {
+        let key = "{operands:?}";
+        match index.get(key) {
+            some(at) => at,
+            none => {
+                made.push(operands);
+                index.set(key, made.len() - 1);
+                made.len() - 1
+            }
         }
-        (at + 1) as u64
     }
 
     // a func's params' attributes (its set kept: a call's record names it too): the set's number
@@ -348,7 +386,7 @@ module bitcode {
 
     // attributes of a func's own (each as its group has it), added to what its set has
     add-function-attributes: func(compilation: BcModule, at: s64, attributes: list<u64>) {
-        for attribute in attributes { compilation.funcs[at].function-attributes.push(attribute); }
+        compilation.funcs[at].function-attributes.extend(attributes);
     }
 
     // a func's set with its own attributes merged in (into its one function group: index -1)
@@ -358,9 +396,9 @@ module bitcode {
         let own: list<u64> = [];
         let params: list<BcParamAttributes> = [];
         for parameter in function.param-attributes {
-            if parameter.index < 0 { for attribute in parameter.attributes { own.push(attribute); } } else { params.push(parameter); }
+            if parameter.index < 0 { own.extend(parameter.attributes); } else { params.push(parameter); }
         }
-        for attribute in function.function-attributes { own.push(attribute); }
+        own.extend(function.function-attributes);
         params.push({ index: -1, attributes: own, });
         compilation.funcs[at].attributes = attribute-set(compilation, params);
     }
@@ -394,9 +432,9 @@ module bitcode {
     // as wasm-import-module = "wasi:cli/environment@0.3.0"
     string-attribute: func(key: string, value: string) -> list<u64> {
         let out: list<u64> = [4,];
-        for character in chars(key) { out.push(character); }
+        out.extend(chars(key));
         out.push(0);
-        for character in chars(value) { out.push(character); }
+        out.extend(chars(value));
         out.push(0);
         out
     }
@@ -407,53 +445,96 @@ module bitcode {
 
     signext: func() -> list<u64> { [0, 24,] }
 
+    // ---- globals
+
+    // a global added: its index (the first of its name, and of its bytes, found by them after)
+    @(private) add-global: func(compilation: BcModule, global: BcGlobal) -> s64 {
+        let at = compilation.globals.len();
+        compilation.globals.push(global);
+        if !compilation.global-index.has(global.name) { compilation.global-index.set(global.name, at); }
+        if global.terminated {
+            if !compilation.c-string-globals.has(global.bytes) { compilation.c-string-globals.set(global.bytes, at); }
+        } else if !global.external && global.align == 1 && !compilation.byte-globals.has(global.bytes) {
+            compilation.byte-globals.set(global.bytes, at);
+        }
+        at
+    }
+
     // a constant global of bytes: its index
     add-bytes: func(compilation: BcModule, name: string, bytes: string) -> s64 {
-        compilation.globals.push({ name: name, ty: array-type(compilation, bytes.len(), int-type(compilation, 8)), bytes: bytes, terminated: false, external: false, align: 1, elements: [], writable: false, });
-        compilation.globals.len() - 1
+        add-aligned-bytes(compilation, name, bytes, 1)
     }
 
     // a constant global of bytes aligned to align (as a record has it): its index
     add-aligned-bytes: func(compilation: BcModule, name: string, bytes: string, align: u64) -> s64 {
-        let at = add-bytes(compilation, name, bytes);
-        compilation.globals[at].align = align;
-        at
+        let ty = array-type(compilation, bytes.len(), int-type(compilation, 8));
+        add-global(compilation, {
+            name: name, ty: ty, bytes: bytes, terminated: false, external: false, align: align, elements: [], writable: false,
+        })
     }
 
     // a global the runtime defines (y_top), of type ty, declared where it is not there yet: its index
     external-global: func(compilation: BcModule, name: string, ty: s64) -> s64 {
-        for index in 0..compilation.globals.len() {
-            if compilation.globals[index].name == name { return index; }
+        match compilation.global-index.get(name) {
+            some(at) => at,
+            none => add-global(compilation, {
+                name: name, ty: ty, bytes: "", terminated: false, external: true, align: 0, elements: [], writable: false,
+            }),
         }
-        compilation.globals.push({ name: name, ty: ty, bytes: "", terminated: false, external: true, align: 0, elements: [], writable: false, });
-        compilation.globals.len() - 1
     }
 
     // a constant global of a C string (its bytes, then a NUL): its index
     add-c-string: func(compilation: BcModule, name: string, text: string) -> s64 {
-        compilation.globals.push({ name: name, ty: array-type(compilation, text.len() + 1, int-type(compilation, 8)), bytes: text, terminated: true, external: false, align: 1, elements: [], writable: false, });
-        compilation.globals.len() - 1
+        let ty = array-type(compilation, text.len() + 1, int-type(compilation, 8));
+        add-global(compilation, {
+            name: name, ty: ty, bytes: text, terminated: true, external: false, align: 1, elements: [], writable: false,
+        })
+    }
+
+    // a variable of type ty, zero to start with (its module's own: internal): its index
+    add-variable: func(compilation: BcModule, name: string, ty: s64, align: u64) -> s64 {
+        add-global(compilation, {
+            name: name, ty: ty, bytes: "", terminated: false, external: false, align: align, elements: [], writable: true,
+        })
     }
 
     // a constant global of type ty (a struct or an array) made of elements, aligned to align (as a
     // record has it): its index
-    // a variable of type ty, zero to start with (its module's own: internal): its index
-    add-variable: func(compilation: BcModule, name: string, ty: s64, align: u64) -> s64 {
-        compilation.globals.push({ name: name, ty: ty, bytes: "", terminated: false, external: false, align: align, elements: [], writable: true, });
-        compilation.globals.len() - 1
+    add-aggregate: func(compilation: BcModule, name: string, ty: s64, elements: list<BcElement>, align: u64) -> s64 {
+        add-global(compilation, {
+            name: name, ty: ty, bytes: "", terminated: false, external: false, align: align, elements: elements, writable: false,
+        })
     }
 
-    add-aggregate: func(compilation: BcModule, name: string, ty: s64, elements: list<BcElement>, align: u64) -> s64 {
-        compilation.globals.push({ name: name, ty: ty, bytes: "", terminated: false, external: false, align: align, elements: elements, writable: false, });
-        compilation.globals.len() - 1
+    // an aggregate's elements: an integer, null, a global's address, a func's
+    const ELEMENT-INTEGER: s64 = 0;
+    const ELEMENT-NULL: s64 = 1;
+    const ELEMENT-GLOBAL: s64 = 2;
+    const ELEMENT-FUNC: s64 = 3;
+
+    element-integer: func(ty: s64, bits: u64) -> BcElement { { ty: ty, kind: ELEMENT-INTEGER, value: bits, } }
+
+    element-null: func(ty: s64) -> BcElement { { ty: ty, kind: ELEMENT-NULL, value: 0, } }
+
+    element-global: func(compilation: BcModule, global: s64) -> BcElement {
+        { ty: pointer-type(compilation), kind: ELEMENT-GLOBAL, value: global as u64, }
+    }
+
+    element-func: func(compilation: BcModule, function: s64) -> BcElement {
+        { ty: pointer-type(compilation), kind: ELEMENT-FUNC, value: function as u64, }
+    }
+
+    // how many of an aggregate's elements are constants of their own (not an address)
+    @(private) element-constants: func(global: BcGlobal) -> s64 {
+        global.elements.filter({ element -> element.kind != ELEMENT-GLOBAL && element.kind != ELEMENT-FUNC }).len()
     }
 
     // the module's constants: an initialized global's (its bytes; an aggregate's elements but the
     // globals' addresses, then the aggregate): how many
-    constant-count: func(compilation: BcModule) -> s64 {
+    @(private) constant-count: func(compilation: BcModule) -> s64 {
         let count = 0;
         for global in compilation.globals {
-            if !global.external { count += 1 + global.elements.filter({ element -> element.kind != 2 && element.kind != 3 }).len(); }
+            if !global.external { count += 1 + element-constants(global); }
         }
         // (and with debug info, the module flags' four i32s)
         if compilation.debug { count += flag-values().len(); }
@@ -478,10 +559,39 @@ module bitcode {
         compilation.files.len() - 1
     }
 
+    // the debug types' kinds
+    const DEBUG-BASIC: s64 = 0;
+    const DEBUG-POINTER: s64 = 1;
+    const DEBUG-MEMBER: s64 = 2;
+    const DEBUG-STRUCT: s64 = 3;
+
     // a debug type added: its index
-    debug-type: func(compilation: BcModule, kind: s64, name: string, size: s64, encoding: s64, base: s64, offset: s64, members: list<s64>) -> s64 {
-        compilation.debug-types.push({ kind: kind, name: name, size: size, encoding: encoding, base: base, offset: offset, members: members, });
+    @(private) debug-type: func(
+        compilation: BcModule, kind: s64, name: string, size: s64, encoding: s64, base: s64, offset: s64, members: list<s64>,
+    ) -> s64 {
+        compilation.debug-types.push({
+            kind: kind, name: name, size: size, encoding: encoding, base: base, offset: offset, members: members,
+        });
         compilation.debug-types.len() - 1
+    }
+
+    // a basic type (DWARF's encoding: boolean 2, float 4, signed 5, unsigned 7, unsigned char 8,
+    // UTF 16), of bits
+    debug-basic: func(compilation: BcModule, name: string, bits: s64, encoding: s64) -> s64 {
+        debug-type(compilation, DEBUG-BASIC, name, bits, encoding, -1, 0, [])
+    }
+
+    // a pointer (of bits) to base (-1: to nothing told; set after)
+    debug-pointer: func(compilation: BcModule, base: s64, bits: s64) -> s64 { debug-type(compilation, DEBUG-POINTER, "", bits, 0, base, 0, []) }
+
+    // a struct's member: its name, type, bits and offset in bits
+    debug-member: func(compilation: BcModule, name: string, base: s64, bits: s64, offset: s64) -> s64 {
+        debug-type(compilation, DEBUG-MEMBER, name, bits, 0, base, offset, [])
+    }
+
+    // a struct of bits, of members (debug-member's)
+    debug-struct: func(compilation: BcModule, name: string, bits: s64, members: list<s64>) -> s64 {
+        debug-type(compilation, DEBUG-STRUCT, name, bits, 0, -1, 0, members)
     }
 
     // the module flags' values (i32s, as module constants): Dwarf Version's behavior (7: max) and
@@ -489,31 +599,41 @@ module bitcode {
     // dropped)
     flag-values: func() -> list<u64> { [7, 5, 2, 3,] }
 
-    // a func's integer constant (bits: its value's, in the type's width): its value
-    integer: func(function: BcFunc, ty: s64, bits: u64) -> BcValue {
-        constant(function, ty, bits, 0)
-    }
+    // ---- a func's constants
 
-    null: func(function: BcFunc, ty: s64) -> BcValue { constant(function, ty, 0, 1) }
+    // a constant's kinds
+    const CONST-INTEGER: s64 = 0;
+    const CONST-NULL: s64 = 1;
+    const CONST-UNDEFINED: s64 = 2;
+    const CONST-FLOAT: s64 = 3;
+
+    // a func's integer constant (bits: its value's, in the type's width): its value
+    integer: func(function: BcFunc, ty: s64, bits: u64) -> BcValue { constant(function, ty, bits, CONST-INTEGER) }
+
+    null: func(function: BcFunc, ty: s64) -> BcValue { constant(function, ty, 0, CONST-NULL) }
 
     // a float's constant (f32 or f64 ty: bits, its IEEE bits in that width)
-    float: func(function: BcFunc, ty: s64, bits: u64) -> BcValue { constant(function, ty, bits, 3) }
+    float: func(function: BcFunc, ty: s64, bits: u64) -> BcValue { constant(function, ty, bits, CONST-FLOAT) }
 
     // an undefined value of a type (an aggregate's start, its fields inserted after)
-    undefined: func(function: BcFunc, ty: s64) -> BcValue { constant(function, ty, 0, 2) }
+    undefined: func(function: BcFunc, ty: s64) -> BcValue { constant(function, ty, 0, CONST-UNDEFINED) }
 
     // a constant of the func, made once
-    constant: func(function: BcFunc, ty: s64, bits: u64, kind: s64) -> BcValue {
-        for index in 0..function.const-types.len() {
-            if function.const-types[index] == ty && function.const-values[index] == bits && function.const-kinds[index] == kind {
-                return BcValue.constant(index);
+    @(private) constant: func(function: BcFunc, ty: s64, bits: u64, kind: s64) -> BcValue {
+        let key = "{ty}:{bits}:{kind}";
+        match function.const-index.get(key) {
+            some(at) => BcValue.constant(at),
+            none => {
+                function.const-types.push(ty);
+                function.const-values.push(bits);
+                function.const-kinds.push(kind);
+                function.const-index.set(key, function.const-types.len() - 1);
+                BcValue.constant(function.const-types.len() - 1)
             }
         }
-        function.const-types.push(ty);
-        function.const-values.push(bits);
-        function.const-kinds.push(kind);
-        BcValue.constant(function.const-types.len() - 1)
     }
+
+    // ---- instructions
 
     // a block of f: its index
     new-block: func(function: BcFunc) -> s64 {
@@ -521,21 +641,140 @@ module bitcode {
         function.blocks.len() - 1
     }
 
+    // the instructions' record codes (FUNC_CODE_INST_*)
+    const BINOP: s64 = 2;
+    const CAST: s64 = 3;
+    const RET: s64 = 10;
+    const BR: s64 = 11;
+    const UNREACHABLE: s64 = 15;
+    const ALLOCA: s64 = 19;
+    const LOAD: s64 = 20;
+    const EXTRACTVAL: s64 = 26;
+    const INSERTVAL: s64 = 27;
+    const CMP2: s64 = 28;
+    const VSELECT: s64 = 29;
+    const CALL: s64 = 34;
+    const GEP: s64 = 43;
+    const STORE: s64 = 44;
+    const UNOP: s64 = 56;
+
     // an instruction at block's end: the value it gives (none for one that gives none)
-    add-inst: func(function: BcFunc, block: s64, code: s64, operands: list<BcOperand>, gives: bool) -> option<BcValue> {
+    @(private) add-inst: func(function: BcFunc, block: s64, code: s64, operands: list<BcOperand>, gives: bool) -> option<BcValue> {
         function.blocks[block].push({ code: code, operands: operands, gives: gives, made: if gives { function.values } else { -1 }, line: function.line, col: function.col, });
         if !gives { return none; }
         function.values += 1;
         some(BcValue.instruction(function.values - 1))
     }
 
+    // one that gives a value: it
+    @(private) add-value: func(function: BcFunc, block: s64, code: s64, operands: list<BcOperand>) -> BcValue {
+        match add-inst(function, block, code, operands, true) {
+            some(made) => made,
+            none => panic("bitcode: an instruction gave no value"),
+        }
+    }
+
     // whether a block ends (its last instruction a terminator: ret, br, unreachable)
     ended: func(function: BcFunc, block: s64) -> bool {
         let insts = function.blocks[block];
         if insts.len() == 0 { return false; }
-        let code = insts[insts.len() - 1].code;
-        code == 10 || code == 11 || code == 15
+        let code = insts.last().code;
+        code == RET || code == BR || code == UNREACHABLE
     }
+
+    // a binary operator (BINOP: its opcode), a cast to ty (CAST: its opcode), a comparison (CMP2:
+    // its predicate), and yes or no by test (VSELECT)
+    binop: func(function: BcFunc, block: s64, opcode: u64, left: BcValue, right: BcValue) -> BcValue {
+        add-value(function, block, BINOP, [BcOperand.value(left), BcOperand.value(right), BcOperand.raw(opcode),])
+    }
+
+    cast: func(function: BcFunc, block: s64, value: BcValue, ty: s64, opcode: u64) -> BcValue {
+        add-value(function, block, CAST, [BcOperand.value(value), BcOperand.raw(ty as u64), BcOperand.raw(opcode),])
+    }
+
+    compare: func(function: BcFunc, block: s64, predicate: u64, left: BcValue, right: BcValue) -> BcValue {
+        add-value(function, block, CMP2, [BcOperand.value(left), BcOperand.value(right), BcOperand.raw(predicate),])
+    }
+
+    select: func(function: BcFunc, block: s64, test: BcValue, yes: BcValue, no: BcValue) -> BcValue {
+        add-value(function, block, VSELECT, [BcOperand.value(yes), BcOperand.value(no), BcOperand.value(test),])
+    }
+
+    // a float's negation (UNOP: fneg 0)
+    fneg: func(function: BcFunc, block: s64, value: BcValue) -> BcValue {
+        add-value(function, block, UNOP, [BcOperand.value(value), BcOperand.raw(0),])
+    }
+
+    // a value of type ty read from an address, and one written there (align: as a record has it;
+    // volatile: kept, as the optimizer must take what is there as unknown)
+    load: func(function: BcFunc, block: s64, address: BcValue, ty: s64, align: u64, volatile: bool) -> BcValue {
+        let flag = BcOperand.raw(if volatile { 1 } else { 0 });
+        add-value(function, block, LOAD, [BcOperand.value(address), BcOperand.raw(ty as u64), BcOperand.raw(align), flag,])
+    }
+
+    store: func(function: BcFunc, block: s64, address: BcValue, value: BcValue, align: u64, volatile: bool) {
+        let flag = BcOperand.raw(if volatile { 1 } else { 0 });
+        let _ = add-inst(function, block, STORE, [BcOperand.value(address), BcOperand.value(value), BcOperand.raw(align), flag,], false);
+    }
+
+    // memory for a value of type ty, in the entry block (one of it, aligned as align says, as a
+    // record has it)
+    alloca: func(compilation: BcModule, function: BcFunc, ty: s64, align: u64) -> BcValue {
+        let i32 = int-type(compilation, 32);
+        let one = integer(function, i32, 1);
+        add-value(function, 0, ALLOCA, [BcOperand.raw(ty as u64), BcOperand.raw(i32 as u64), BcOperand.absolute(one), BcOperand.raw(align | 64),])
+    }
+
+    // an address into memory of type ty at base (getelementptr inbounds: each index's)
+    gep: func(function: BcFunc, block: s64, ty: s64, base: BcValue, indices: list<BcValue>) -> BcValue {
+        let operands: list<BcOperand> = [BcOperand.raw(1), BcOperand.raw(ty as u64), BcOperand.value(base),];
+        for index in indices { operands.push(BcOperand.value(index)); }
+        add-value(function, block, GEP, operands)
+    }
+
+    // a field of an aggregate (extractvalue, at each index), and the aggregate with one set
+    // (insertvalue)
+    extract: func(function: BcFunc, block: s64, value: BcValue, indices: list<u64>) -> BcValue {
+        let operands: list<BcOperand> = [BcOperand.value(value),];
+        for index in indices { operands.push(BcOperand.raw(index)); }
+        add-value(function, block, EXTRACTVAL, operands)
+    }
+
+    insert: func(function: BcFunc, block: s64, aggregate: BcValue, value: BcValue, indices: list<u64>) -> BcValue {
+        let operands: list<BcOperand> = [BcOperand.value(aggregate), BcOperand.value(value),];
+        for index in indices { operands.push(BcOperand.raw(index)); }
+        add-value(function, block, INSERTVAL, operands)
+    }
+
+    // a call of callee (of function type fn-ty, the explicit type's flag set; attributes: its
+    // set's number, 0 for none): its value, where gives says it gives one
+    call: func(
+        function: BcFunc, block: s64, attributes: u64, fn-ty: s64, callee: BcValue, args: list<BcValue>, gives: bool,
+    ) -> option<BcValue> {
+        let operands: list<BcOperand> = [
+            BcOperand.raw(attributes), BcOperand.raw(1 << 15), BcOperand.raw(fn-ty as u64), BcOperand.value(callee),
+        ];
+        for argument in args { operands.push(BcOperand.value(argument)); }
+        add-inst(function, block, CALL, operands, gives)
+    }
+
+    // the terminators: a return (of a value, or none), a branch (to a block, or by test), and
+    // unreachable
+    ret: func(function: BcFunc, block: s64, value: option<BcValue>) {
+        let operands: list<BcOperand> = match value {
+            some(given) => [BcOperand.value(given),],
+            none => [],
+        };
+        let _ = add-inst(function, block, RET, operands, false);
+    }
+
+    jump: func(function: BcFunc, block: s64, to: s64) { let _ = add-inst(function, block, BR, [BcOperand.raw(to as u64),], false); }
+
+    branch: func(function: BcFunc, block: s64, test: BcValue, yes: s64, no: s64) {
+        let _ = add-inst(function, block, BR, [BcOperand.raw(yes as u64), BcOperand.raw(no as u64), BcOperand.value(test),], false);
+    }
+
+    unreachable-inst: func(function: BcFunc, block: s64) { let _ = add-inst(function, block, UNREACHABLE, [], false); }
 
     // ---- writing it
 
@@ -552,8 +791,8 @@ module bitcode {
         enter-block(bitstream, 8, 3);
         emit-record(bitstream, 1, [1,]);
         enter-block(bitstream, 17, 4);
-        emit-record(bitstream, 1, [compilation.type-keys.len() as u64,]);
-        for index in 0..compilation.type-keys.len() { emit-record(bitstream, compilation.type-codes[index], compilation.type-operands[index]); }
+        emit-record(bitstream, 1, [compilation.type-codes.len() as u64,]);
+        for index in 0..compilation.type-codes.len() { emit-record(bitstream, compilation.type-codes[index], compilation.type-operands[index]); }
         end-block(bitstream);
         // PARAMATTR_GROUP_BLOCK (its ENTRY: the group's number, then its param's index and
         // attributes), then PARAMATTR_BLOCK (each set's ENTRY: its groups); each func's own
@@ -563,7 +802,7 @@ module bitcode {
             enter-block(bitstream, 10, 3);
             for index in 0..compilation.groups.len() {
                 let entry: list<u64> = [(index + 1) as u64,];
-                for attribute in compilation.groups[index] { entry.push(attribute); }
+                entry.extend(compilation.groups[index]);
                 emit-record(bitstream, 3, entry);
             }
             end-block(bitstream);
@@ -584,7 +823,7 @@ module bitcode {
             if global.external {
                 initializers.push(-1);
             } else {
-                next += global.elements.filter({ element -> element.kind != 2 && element.kind != 3 }).len();
+                next += element-constants(global);
                 initializers.push(next);
                 next += 1;
             }
@@ -606,7 +845,8 @@ module bitcode {
         }
         // the module's constants: each initialized global's bytes (STRING, or CSTRING: its NUL
         // implied), or its aggregate (each element but a global's address, then AGGREGATE)
-        if constant-count(compilation) > 0 {
+        let constants = constant-count(compilation);
+        if constants > 0 {
             enter-block(bitstream, 11, 4);
             let at = globals + funcs;
             for global in compilation.globals {
@@ -614,16 +854,16 @@ module bitcode {
                 if global.elements.len() > 0 {
                     let ids: list<u64> = [];
                     for element in global.elements {
-                        if element.kind == 2 {
-                            ids.push(element.value);
-                        } else if element.kind == 3 {
+                        match element.kind {
+                            ELEMENT-GLOBAL => ids.push(element.value),
                             // (a func's value: after the globals')
-                            ids.push(globals as u64 + element.value);
-                        } else {
-                            emit-record(bitstream, 1, [element.ty as u64,]);
-                            if element.kind == 1 { emit-record(bitstream, 2, []); } else { emit-record(bitstream, 4, [signed(element.value),]); }
-                            ids.push(at as u64);
-                            at += 1;
+                            ELEMENT-FUNC => ids.push(globals as u64 + element.value),
+                            _ => {
+                                emit-record(bitstream, 1, [element.ty as u64,]);
+                                if element.kind == ELEMENT-NULL { emit-record(bitstream, 2, []); } else { emit-record(bitstream, 4, [signed(element.value),]); }
+                                ids.push(at as u64);
+                                at += 1;
+                            }
                         }
                     }
                     emit-record(bitstream, 1, [global.ty as u64,]);
@@ -651,33 +891,33 @@ module bitcode {
         if compilation.debug {
             enter-block(bitstream, 22, 3);
             let kind: list<u64> = [0,];
-            for character in chars("dbg") { kind.push(character); }
+            kind.extend(chars("dbg"));
             emit-record(bitstream, 6, kind);
             end-block(bitstream);
-            ids = write-metadata(bitstream, compilation);
+            ids = write-metadata(bitstream, compilation, constants);
         }
         // VALUE_SYMTAB: the names of the globals and the funcs
         enter-block(bitstream, 14, 4);
         for index in 0..globals {
             let entry: list<u64> = [index as u64,];
-            for character in chars(compilation.globals[index].name) { entry.push(character); }
+            entry.extend(chars(compilation.globals[index].name));
             emit-record(bitstream, 1, entry);
         }
         for index in 0..funcs {
             let entry: list<u64> = [(globals + index) as u64,];
-            for character in chars(compilation.funcs[index].name) { entry.push(character); }
+            entry.extend(chars(compilation.funcs[index].name));
             emit-record(bitstream, 1, entry);
         }
         end-block(bitstream);
         // each body, in the funcs' order
         for index in 0..compilation.funcs.len() {
             let function = compilation.funcs[index];
-            if function.defined { write-func(bitstream, compilation, function, ids, if compilation.debug { index } else { -1 }); }
+            if function.defined { write-func(bitstream, compilation, function, ids, if compilation.debug { index } else { -1 }, constants); }
         }
         end-block(bitstream);
         align(bitstream);
         let out = buffer(bitstream.out.len());
-        for byte in bitstream.out { out.push-byte(byte as s64); }
+        out.push-bytes(bitstream.out);
         out.to-string()
     }
 
@@ -685,11 +925,11 @@ module bitcode {
     // instruction's number: the module's values, the params, the constants, then the instructions
     // that give one)
     // (at: its index among the module's funcs, for its debug info's ids; -1 for none: then no
-    // instruction has a location, and no local is declared)
-    write-func: func(bitstream: BitWriter, compilation: BcModule, function: BcFunc, ids: BcDebugIds, at: s64) {
+    // instruction has a location, and no local is declared; module-constants: the module's count)
+    @(private) write-func: func(bitstream: BitWriter, compilation: BcModule, function: BcFunc, ids: BcDebugIds, at: s64, module-constants: s64) {
         let subprogram = if at >= 0 { ids.subprograms[at] } else { -1 };
         // the module's values: its globals, its funcs, and the globals' initializers
-        let base = compilation.globals.len() + compilation.funcs.len() + constant-count(compilation);
+        let base = compilation.globals.len() + compilation.funcs.len() + module-constants;
         let params = base;
         let constants = params + function.params;
         let first = constants + function.const-types.len();
@@ -704,10 +944,12 @@ module bitcode {
                     emit-record(bitstream, 1, [current as u64,]);
                 }
                 // NULL 2, UNDEF 3, INTEGER 4, FLOAT 6
-                if function.const-kinds[index] == 1 { emit-record(bitstream, 2, []); }
-                else if function.const-kinds[index] == 2 { emit-record(bitstream, 3, []); }
-                else if function.const-kinds[index] == 3 { emit-record(bitstream, 6, [function.const-values[index],]); }
-                else { emit-record(bitstream, 4, [signed(function.const-values[index]),]); }
+                match function.const-kinds[index] {
+                    CONST-NULL => emit-record(bitstream, 2, []),
+                    CONST-UNDEFINED => emit-record(bitstream, 3, []),
+                    CONST-FLOAT => emit-record(bitstream, 6, [function.const-values[index],]),
+                    _ => emit-record(bitstream, 4, [signed(function.const-values[index]),]),
+                }
             }
             end-block(bitstream);
         }
@@ -796,12 +1038,13 @@ module bitcode {
     // in a NAMED_NODE: the module flags (Dwarf Version, Debug Info Version: llvm.module.flags), the
     // files, the compile unit (llvm.dbg.cu), each func's subprogram, the empty expression, the
     // debug types, and each func's variables (and the places they are declared). Their ids
-    write-metadata: func(bitstream: BitWriter, compilation: BcModule) -> BcDebugIds {
+    // (constants: the module's count)
+    @(private) write-metadata: func(bitstream: BitWriter, compilation: BcModule, constants: s64) -> BcDebugIds {
         enter-block(bitstream, 15, 4);
         let md: BcMetadata = { w: bitstream, next: 0, strings: map.new(), };
         // the flags' values: module constants after the globals' initializers
         let i32 = int-type(compilation, 32) as u64;
-        let first = (compilation.globals.len() + compilation.funcs.len() + constant-count(compilation) - flag-values().len()) as u64;
+        let first = (compilation.globals.len() + compilation.funcs.len() + constants - flag-values().len()) as u64;
         let values: list<s64> = [];
         for index in 0..flag-values().len() { values.push(md-record(md, 2, [i32, first + index as u64,])); }
         let dwarf = md-record(md, 3, [ref(values[0]), ref(md-string(md, "Dwarf Version")), ref(values[1]),]);
@@ -810,7 +1053,7 @@ module bitcode {
         let files: list<s64> = [];
         for path in compilation.files {
             let slash = path.find-last("/").unwrap-or(-1);
-            let name = path.substring(slash + 1, path.len());
+            let name = path.tail(slash + 1);
             let directory = if slash > 0 { path.substring(0, slash) } else { "/" };
             files.push(md-record(md, 16, [0, ref(md-string(md, name)), ref(md-string(md, directory)), 0, 0,]));
         }
@@ -849,37 +1092,42 @@ module bitcode {
         // at the record: a reference forward), a struct's the second of its two
         // (their names written first: a string written among them would move the ids)
         for debug-type in compilation.debug-types {
-            if debug-type.kind != 1 { let _ = md-string(md, debug-type.name); }
+            if debug-type.kind != DEBUG-POINTER { let _ = md-string(md, debug-type.name); }
         }
         let type-ids: list<s64> = [];
         let at = md.next;
         for debug-type in compilation.debug-types {
-            if debug-type.kind == 3 { at += 1; }
+            if debug-type.kind == DEBUG-STRUCT { at += 1; }
             type-ids.push(at);
             at += 1;
         }
         let type-ref = { index: s64 -> if index < 0 { 0 } else { ref(type-ids[index]) } };
         for debug-type in compilation.debug-types {
-            if debug-type.kind == 0 {
+            match debug-type.kind {
                 // BASIC_TYPE: DW_TAG_base_type, its name, size, no alignment, its encoding
-                let _ = md-record(md, 15, [0, 36, ref(md-string(md, debug-type.name)), debug-type.size as u64, 0, debug-type.encoding as u64, 0, 0, 0,]);
-            } else if debug-type.kind == 1 {
+                DEBUG-BASIC => {
+                    let _ = md-record(md, 15, [0, 36, ref(md-string(md, debug-type.name)), debug-type.size as u64, 0, debug-type.encoding as u64, 0, 0, 0,]);
+                }
                 // DERIVED_TYPE: DW_TAG_pointer_type, to its base
-                let _ = md-record(md, 17, [0, 15, 0, 0, 0, 0, type-ref(debug-type.base), debug-type.size as u64, 0, 0, 0, 0, 0, 0, 0,]);
-            } else if debug-type.kind == 2 {
+                DEBUG-POINTER => {
+                    let _ = md-record(md, 17, [0, 15, 0, 0, 0, 0, type-ref(debug-type.base), debug-type.size as u64, 0, 0, 0, 0, 0, 0, 0,]);
+                }
                 // DERIVED_TYPE: DW_TAG_member, its name, base, size and offset
-                let _ = md-record(md, 17, [
-                    0, 13, ref(md-string(md, debug-type.name)), 0, 0, 0, type-ref(debug-type.base), debug-type.size as u64, 0, debug-type.offset as u64, 0, 0, 0, 0, 0,
-                ]);
-            } else {
+                DEBUG-MEMBER => {
+                    let _ = md-record(md, 17, [
+                        0, 13, ref(md-string(md, debug-type.name)), 0, 0, 0, type-ref(debug-type.base), debug-type.size as u64, 0, debug-type.offset as u64, 0, 0, 0, 0, 0,
+                    ]);
+                }
                 // its members' node, then COMPOSITE_TYPE: DW_TAG_structure_type, its name, size,
                 // members, and no enum kind (-1 as a u32)
-                let members = md-record(md, 3, debug-type.members.map({ member -> type-ref(member) }));
-                let name = ref(md-string(md, debug-type.name));
-                let _ = md-record(md, 18, [
-                    2, 19, name, 0, 0, 0, 0, debug-type.size as u64, 0, 0, 0, ref(members), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                    4294967295, 0,
-                ]);
+                _ => {
+                    let members = md-record(md, 3, debug-type.members.map({ member -> type-ref(member) }));
+                    let name = ref(md-string(md, debug-type.name));
+                    let _ = md-record(md, 18, [
+                        2, 19, name, 0, 0, 0, 0, debug-type.size as u64, 0, 0, 0, ref(members), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        4294967295, 0,
+                    ]);
+                }
             }
         }
         // each func's variables: LOCAL_VAR (with an alignment field: none), its scope (the

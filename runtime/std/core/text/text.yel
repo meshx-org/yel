@@ -120,6 +120,30 @@ module text {
 
     contains: func(s: string, text: string) -> bool { find(s, text) != none }
 
+    // whether s is ""
+    is-empty: func(s: string) -> bool { s.len() == 0 }
+
+    // the bytes of s from from to its end ("" past it): its bytes shared, not copied
+    tail: func(s: string, from: s64) -> string { s.substring(from, s.len()) }
+
+    // s without prefix at its start; none where it does not start with it
+    strip-prefix: func(s: string, prefix: string) -> option<string> {
+        if starts-with(s, prefix) { some(s.substring(prefix.len(), s.len())) } else { none }
+    }
+
+    // s without suffix at its end; none where it does not end with it
+    strip-suffix: func(s: string, suffix: string) -> option<string> {
+        if ends-with(s, suffix) { some(s.substring(0, s.len() - suffix.len())) } else { none }
+    }
+
+    // s cut at its first sep: what is before it and what is after it; none where s has no sep
+    split-once: func(s: string, sep: string) -> option<tuple<string, string>> {
+        match find(s, sep) {
+            some(at) => some((s.substring(0, at), s.substring(at + sep.len(), s.len()))),
+            none => none,
+        }
+    }
+
     // the bytes of s from from up to (not with) to: its bytes shared, not copied
     slice: func(s: string, from: s64, to: s64) -> string { s.substring(from, to) }
 
@@ -136,7 +160,7 @@ module text {
         if from == "" { return s; }
         let b = buffer(s.len());
         let start = 0;
-        for step in 0..s.len() + 1 {
+        loop {
             match find-from(s, from, start) {
                 some(at) => {
                     b.push(s.substring(start, at));
@@ -161,7 +185,7 @@ module text {
             return out;
         }
         let start = 0;
-        for step in 0..s.len() + 1 {
+        loop {
             match find-from(s, sep, start) {
                 some(at) => {
                     out.push(s.substring(start, at));
@@ -185,7 +209,7 @@ module text {
         out
     }
 
-    // s without the spaces (is-space) at its start, its end, or both
+    // s without the spaces (char.is-whitespace: space, tab, LF, CR) at its start, its end, or both
     trim-start: func(s: string) -> string {
         for i in 0..s.len() {
             if !is-whitespace(s.byte-at(i)) { return s.substring(i, s.len()); }
@@ -229,20 +253,13 @@ module text {
         b.to-string()
     }
 
-    // s made width bytes wide at least, fill (a byte's string) put before it or after it
+    // s made width chars wide at least, fill (one char's string) put before it or after it, as
+    // "{s:>8}" and "{s:<8}" pad
     pad-start: func(s: string, width: s64, fill: string) -> string {
-        let b = buffer(if width > s.len() { width } else { s.len() });
-        for k in s.len()..width { b.push(fill); }
-        b.push(s);
-        b.to-string()
+        format.pad(s, width, fill, ">")
     }
 
-    pad-end: func(s: string, width: s64, fill: string) -> string {
-        let b = buffer(if width > s.len() { width } else { s.len() });
-        b.push(s);
-        for k in s.len()..width { b.push(fill); }
-        b.to-string()
-    }
+    pad-end: func(s: string, width: s64, fill: string) -> string { format.pad(s, width, fill, "<") }
 
     // ================================================================ UTF-8
 
@@ -259,7 +276,7 @@ module text {
     utf8-error: func(s: string) -> s64 {
         let n = s.len();
         let i = 0;
-        for step in 0..n + 1 {
+        loop {
             if i >= n { return -1; }
             let c = s.byte-at(i);
             let more = utf8-more(c);
@@ -298,7 +315,7 @@ module text {
         let out: list<char> = [];
         let n = s.len();
         let i = 0;
-        for step in 0..n + 1 {
+        loop {
             if i >= n { return out; }
             let c = s.byte-at(i);
             let more = utf8-more(c);

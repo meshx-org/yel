@@ -81,8 +81,7 @@ module check {
                 let place = problem.place;
                 if place.path == "" { place.path = inputs[index]; }
                 let uri = file-uri(place.path);
-                if !found.has(uri) { found.set(uri, []); }
-                found[uri].push(diagnostic(state, checked.texts, problem, place));
+                found.get-or-add(uri, { -> [] }).push(diagnostic(state, checked.texts, problem, place));
             }
         }
         for uri in state.documents.keys() {
@@ -127,8 +126,7 @@ module check {
         let context = analysis.context(input, overlays);
         context.mode = "names";
         // (what its last check kept: only what changed since is checked again)
-        if !state.caches.has(input) { state.caches.set(input, analysis.new-cache()); }
-        context.cache = some(state.caches[input]);
+        context.cache = some(state.caches.get-or-add(input, { -> analysis.new-cache() }));
         let checked = wait analysis.check(context, state.prelude, state.searches.get(input).unwrap-or([]));
         state.checking.remove(input);
         state.checked.set(input, checked);
@@ -152,7 +150,7 @@ module check {
                         let root = parts[0];
                         if file.starts-with(root + "/") && root.len() > found.len() {
                             found = root;
-                            dirs = parts.slice(1, parts.len());
+                            dirs = parts.tail(1);
                         }
                     }
                     if found == "" { return none; }
@@ -252,7 +250,7 @@ module check {
     // a file:// URI's path (its %XX escapes undone); any other URI as it is
     path: func(uri: string) -> string {
         if !uri.starts-with("file://") { return uri; }
-        let encoded = uri.substring(7, uri.len());
+        let encoded = uri.tail(7);
         let out = buffer.buffer(encoded.len());
         let index = 0;
         loop {

@@ -81,4 +81,23 @@ module number-tests {
         expect.equal("12".parse-int(), some(12));
         expect.equal("12".parse-float(), some(12.0));
     }
+
+    @(test) compares-and-bounds: func() {
+        expect.equal(min(3, -4), -4);
+        expect.equal(max(3, -4), 3);
+        expect.equal(clamp(15, 0, 10), 10);
+        expect.equal(clamp(-5, 0, 10), 0);
+        expect.equal(clamp(5, 0, 10), 5);
+        expect.equal(abs(-7), 7);
+        expect.equal(abs(7), 7);
+    }
+
+    @(test) writes-radixes: func() {
+        expect.equal(format.to-radix(255, 16, false), "ff");
+        expect.equal(format.to-radix(-255, 16, true), "-FF");
+        expect.equal(format.to-radix(s64.MIN, 16, false), "-8000000000000000");
+        expect.equal(format.to-radix(0, 2, false), "0");
+        expect.equal(format.to-radix-unsigned(u64.MAX, 16, false), "ffffffffffffffff");
+        expect.equal(format.to-radix-unsigned(5, 2, false), "101");
+    }
 }

@@ -44,7 +44,7 @@ module incremental-tests {
 
     // file's text edited (from given with what), checked from the cache and from nothing: the same
     @(private) same-as-full: async func(cache: Incremental, file: string, text: string, given: string, with: string) -> analysis.Checked {
-        if !text.contains(given) { expect.fail("{file} has no {given:?} to edit"); }
+        expect.holds(text.contains(given), "{file} has no {given:?} to edit");
         let edited = text.replace(given, with);
         let incremental = wait checked(file, edited, some(cache));
         let full = wait checked(file, edited, none);

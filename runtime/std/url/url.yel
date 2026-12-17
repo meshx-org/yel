@@ -85,7 +85,7 @@ module url {
     // where a URL's resources come from: scheme://host[:port] (a scheme with none: null)
     origin: func(u: parts) -> string {
         match u.host {
-            some(host) => if special-port(u.scheme) >= -1 && u.scheme != "file" {
+            some(host) => if is-special(u.scheme) && u.scheme != "file" {
                 "{u.scheme}://{host}" + (match u.port {
                     some(port) => ":{port}",
                     none => "",
@@ -186,7 +186,7 @@ module url {
         if colon > 0 {
             let scheme = text.slice(0, colon).to-lower();
             let rest = text.slice(colon + 1, text.len());
-            let special = special-port(scheme) >= -1;
+            let special = is-special(scheme);
             match base {
                 some(b) => {
                     // (a special scheme's URL with its base's scheme and no //: relative to it)
@@ -222,7 +222,7 @@ module url {
 
     // a relative reference against base
     @(private) relative: func(b: parts, text: string) -> result<parts, string> {
-        let special = special-port(b.scheme) >= -1;
+        let special = is-special(b.scheme);
         let slash = { at: s64 -> at < text.len() && (text.byte-at(at) == 47 || (special && text.byte-at(at) == 92)) };
         if slash(0) && slash(1) {
             if b.scheme == "file" { return file-url(text); }
@@ -266,7 +266,7 @@ module url {
 
     // //[user[:password]@]host[:port][path][?query][#fragment], after the scheme's //
     @(private) authority: func(scheme: string, text: string) -> result<parts, string> {
-        let special = special-port(scheme) >= -1;
+        let special = is-special(scheme);
         // the authority ends at the first / ? # (\ too, for a special scheme)
         let end = 0;
         loop {
@@ -472,7 +472,7 @@ module url {
 
     // where a scheme's : is (0: none, a relative reference)
     @(private) scheme-end: func(text: string) -> s64 {
-        if text.len() == 0 || !is-letter(text.byte-at(0)) { return 0; }
+        if text.len() == 0 || !is-alpha(text.byte-at(0)) { return 0; }
         for index in 1..text.len() {
             let b = text.byte-at(index);
             if b == 58 { return index; }
@@ -483,12 +483,17 @@ module url {
 
     // a special scheme's default port (-1: one with none, file; -2: not special)
     @(private) special-port: func(scheme: string) -> s64 {
-        if scheme == "http" || scheme == "ws" { return 80; }
-        if scheme == "https" || scheme == "wss" { return 443; }
-        if scheme == "ftp" { return 21; }
-        if scheme == "file" { return -1; }
-        -2
+        match scheme {
+            "http" | "ws" => 80,
+            "https" | "wss" => 443,
+            "ftp" => 21,
+            "file" => -1,
+            _ => -2,
+        }
     }
+
+    // whether a scheme is special (http, https, ws, wss, ftp, file), as the URL standard has them
+    @(private) is-special: func(scheme: string) -> bool { special-port(scheme) >= -1 }
 
     @(private) form-encoded: func(text: string) -> string {
         let out = buffer(text.len());
@@ -516,8 +521,4 @@ module url {
     }
 
     @(private) hex-value: func(b: s64) -> option<s64> { to-digit(b, 16) }
-
-    @(private) is-letter: func(b: s64) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
-
-    @(private) is-alphanumeric: func(b: s64) -> bool { is-letter(b) || (b >= 48 && b <= 57) }
 }

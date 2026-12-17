@@ -175,13 +175,13 @@ module walk {
 
     // whether an expression reads a name (a closure's too)
     mentions: func(expression: Expr, wanted: string) -> bool {
+        let target = intern(wanted);
         for inner in tree(expression, true) {
             match inner.kind {
-                name(read) => { if read == intern(wanted) { return true; } }
+                name(read) => { if read == target { return true; } }
                 _ => {}
             }
         }
         false
     }
-
 }
